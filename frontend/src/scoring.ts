@@ -2,7 +2,7 @@
 // If WEIGHTS or RELEVANCE_GATE change there, change them here and update
 // src/scoring.test.ts in the same commit.
 
-import type { FeatureKey, FeatureScores } from './types'
+import type { FeatureKey, FeatureScores, StoredFeatureScores } from './types'
 
 export const WEIGHTS: Record<FeatureKey, number> = {
   f_time: 0.3,
@@ -42,6 +42,15 @@ export const FEATURE_COLORS: Record<FeatureKey, string> = {
   f_size: '#facc15',
   f_msg: '#34d399',
   f_deploy: '#f97316',
+}
+
+/** The row label; recency says when it was measured from a deploy rather than the commit. */
+export function featureLabel(
+  key: FeatureKey,
+  scores: StoredFeatureScores | null | undefined,
+): string {
+  if (key === 'f_time' && scores?.anchor === 'deploy') return 'recency (since deploy)'
+  return FEATURE_LABELS[key]
 }
 
 export interface Segment {

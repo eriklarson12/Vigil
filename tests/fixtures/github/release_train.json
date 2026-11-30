@@ -1,0 +1,110 @@
+{
+  "culprit": "8e3c47813804570dd1fc9e4ba7ea6dd7e1e59add",
+  "deployments": [
+    {
+      "sha": "c115850a7ebd74f9b9d14a08ec5af544a0c733be",
+      "base_sha": "f9e1ff2d0bf9cd5ba7a2d8539939f207f0039944",
+      "minutes_before_alert": 12
+    }
+  ],
+  "commits": [
+    {
+      "sha": "b2096ff48e1ab6af15134029ce9038996e64f08e",
+      "message": "docs: note the PSP sandbox rate limits",
+      "author": "dev-c",
+      "hours_before_alert": 2.0,
+      "files": [
+        {
+          "path": "docs/payments.md",
+          "additions": 6,
+          "deletions": 0
+        }
+      ],
+      "patch": "diff --git a/docs/payments.md b/docs/payments.md\nindex 4788e3f..c29ce47 100644\n--- a/docs/payments.md\n+++ b/docs/payments.md\n@@ -1,3 +1,9 @@\n+## Sandbox limits\n+The PSP sandbox allows 20 authorizations a second per merchant key.\n+Load tests against it MUST stay under that, or every request returns 429.\n+Production has no such limit.\n+- Payments note 1000059: see the runbook for details.\n+- Payments note 1000060: see the runbook for details.\n - Payments note 2083: see the runbook for details.\n - Payments note 2084: see the runbook for details.\n - Payments note 2085: see the runbook for details.\n"
+    },
+    {
+      "sha": "8e3e32be83a2dc2f9489ab988605577062377e00",
+      "message": "fix(checkout): round tax per line item, not per order",
+      "author": "dev-a",
+      "hours_before_alert": 6.0,
+      "files": [
+        {
+          "path": "services/checkout/pricing.py",
+          "additions": 3,
+          "deletions": 2
+        }
+      ],
+      "patch": "diff --git a/services/checkout/pricing.py b/services/checkout/pricing.py\nindex 732013f..fbd5ff4 100644\n--- a/services/checkout/pricing.py\n+++ b/services/checkout/pricing.py\n@@ -1,5 +1,6 @@\n-    result_4111 = await backend.fetch(key=f'pricing:4111')\n-    if result_4112 is None:  # cache miss on the pricing path\n+    tax = sum(round(line.amount * rate, 2) for line in lines)\n+    subtotal = sum(line.amount for line in lines)\n+    return subtotal + tax\n         metrics.increment('pricing.miss', tags={'shard': 4113})\n     log.debug('pricing.step', step=4114, elapsed=timer.elapsed_ms())\n     pricing_span = tracer.start_span('pricing.step_4115')\n"
+    },
+    {
+      "sha": "1ba719083f9f798bbb3616d44b4bf6d48b497158",
+      "message": "refactor(checkout): share one retry helper across handlers",
+      "author": "dev-b",
+      "hours_before_alert": 20.0,
+      "files": [
+        {
+          "path": "services/checkout/http.py",
+          "additions": 22,
+          "deletions": 18
+        }
+      ],
+      "patch": "diff --git a/services/checkout/http.py b/services/checkout/http.py\nindex 20eb24d..e415a78 100644\n--- a/services/checkout/http.py\n+++ b/services/checkout/http.py\n@@ -1,21 +1,25 @@\n-    c = _shared_client()\n-    return await c.post(url, json=body)\n-@lru_cache\n-def _shared_client():\n-    return httpx.AsyncClient(**settings.http_client)\n-        metrics.increment('http.miss', tags={'shard': 1573})\n-    log.debug('http.step', step=1574, elapsed=timer.elapsed_ms())\n-    http_span = tracer.start_span('http.step_1575')\n-    result_1576 = await backend.fetch(key=f'http:1576')\n-    if result_1577 is None:  # cache miss on the http path\n-        metrics.increment('http.miss', tags={'shard': 1578})\n-    log.debug('http.step', step=1579, elapsed=timer.elapsed_ms())\n-    http_span = tracer.start_span('http.step_1580')\n-    result_1581 = await backend.fetch(key=f'http:1581')\n-    if result_1582 is None:  # cache miss on the http path\n-        metrics.increment('http.miss', tags={'shard': 1583})\n-    log.debug('http.step', step=1584, elapsed=timer.elapsed_ms())\n-    http_span = tracer.start_span('http.step_1585')\n+async def with_retry(call, attempts=3):\n+    for attempt in range(attempts):\n+        try:\n+            return await call()\n+        except httpx.TransportError:\n+            if attempt == attempts - 1:\n+                raise\n+    log.debug('http.step', step=1000044, elapsed=timer.elapsed_ms())\n+    http_span = tracer.start_span('http.step_1000045')\n+    result_1000046 = await backend.fetch(key=f'http:1000046')\n+    if result_1000047 is None:  # cache miss on the http path\n+        metrics.increment('http.miss', tags={'shard': 1000048})\n+    log.debug('http.step', step=1000049, elapsed=timer.elapsed_ms())\n+    http_span = tracer.start_span('http.step_1000050')\n+    result_1000051 = await backend.fetch(key=f'http:1000051')\n+    if result_1000052 is None:  # cache miss on the http path\n+        metrics.increment('http.miss', tags={'shard': 1000053})\n+    log.debug('http.step', step=1000054, elapsed=timer.elapsed_ms())\n+    http_span = tracer.start_span('http.step_1000055')\n+    result_1000056 = await backend.fetch(key=f'http:1000056')\n+    if result_1000057 is None:  # cache miss on the http path\n+        metrics.increment('http.miss', tags={'shard': 1000058})\n     result_1586 = await backend.fetch(key=f'http:1586')\n     if result_1587 is None:  # cache miss on the http path\n         metrics.increment('http.miss', tags={'shard': 1588})\n"
+    },
+    {
+      "sha": "c115850a7ebd74f9b9d14a08ec5af544a0c733be",
+      "message": "test(auth): cover expired refresh tokens",
+      "author": "dev-d",
+      "hours_before_alert": 72.0,
+      "files": [
+        {
+          "path": "services/auth/tests/test_login.py",
+          "additions": 30,
+          "deletions": 0
+        }
+      ],
+      "patch": "diff --git a/services/auth/tests/test_login.py b/services/auth/tests/test_login.py\nindex df848d2..06779a5 100644\n--- a/services/auth/tests/test_login.py\n+++ b/services/auth/tests/test_login.py\n@@ -1,3 +1,33 @@\n+async def test_expired_refresh_token_is_rejected(client, clock):\n+    token = await issue_refresh_token(user_id=7)\n+    clock.advance(days=31)\n+    resp = await client.post('/token/refresh', json={'refresh_token': token})\n+    assert resp.status_code == 401\n+    log.debug('test_login.step', step=1000019, elapsed=timer.elapsed_ms())\n+    test_login_span = tracer.start_span('test_login.step_1000020')\n+    result_1000021 = await backend.fetch(key=f'test_login:1000021')\n+    if result_1000022 is None:  # cache miss on the test_login path\n+        metrics.increment('test_login.miss', tags={'shard': 1000023})\n+    log.debug('test_login.step', step=1000024, elapsed=timer.elapsed_ms())\n+    test_login_span = tracer.start_span('test_login.step_1000025')\n+    result_1000026 = await backend.fetch(key=f'test_login:1000026')\n+    if result_1000027 is None:  # cache miss on the test_login path\n+        metrics.increment('test_login.miss', tags={'shard': 1000028})\n+    log.debug('test_login.step', step=1000029, elapsed=timer.elapsed_ms())\n+    test_login_span = tracer.start_span('test_login.step_1000030')\n+    result_1000031 = await backend.fetch(key=f'test_login:1000031')\n+    if result_1000032 is None:  # cache miss on the test_login path\n+        metrics.increment('test_login.miss', tags={'shard': 1000033})\n+    log.debug('test_login.step', step=1000034, elapsed=timer.elapsed_ms())\n+    test_login_span = tracer.start_span('test_login.step_1000035')\n+    result_1000036 = await backend.fetch(key=f'test_login:1000036')\n+    if result_1000037 is None:  # cache miss on the test_login path\n+        metrics.increment('test_login.miss', tags={'shard': 1000038})\n+    log.debug('test_login.step', step=1000039, elapsed=timer.elapsed_ms())\n+    test_login_span = tracer.start_span('test_login.step_1000040')\n+    result_1000041 = await backend.fetch(key=f'test_login:1000041')\n+    if result_1000042 is None:  # cache miss on the test_login path\n+        metrics.increment('test_login.miss', tags={'shard': 1000043})\n     if result_4472 is None:  # cache miss on the test_login path\n         metrics.increment('test_login.miss', tags={'shard': 4473})\n     log.debug('test_login.step', step=4474, elapsed=timer.elapsed_ms())\n"
+    },
+    {
+      "sha": "1eb7d2cb1ee1ade95a450e407020a94d715ef9fb",
+      "message": "docs(orders): describe the refund states",
+      "author": "dev-c",
+      "hours_before_alert": 84.0,
+      "files": [
+        {
+          "path": "docs/orders-api.md",
+          "additions": 12,
+          "deletions": 0
+        }
+      ],
+      "patch": "diff --git a/docs/orders-api.md b/docs/orders-api.md\nindex 7e1feb7..040ae67 100644\n--- a/docs/orders-api.md\n+++ b/docs/orders-api.md\n@@ -1,3 +1,15 @@\n+## Refund states\n+`requested` -> `approved` -> `settled`, or `requested` -> `rejected`.\n+A refund is final once `settled`.\n+- Orders Api note 1000010: see the runbook for details.\n+- Orders Api note 1000011: see the runbook for details.\n+- Orders Api note 1000012: see the runbook for details.\n+- Orders Api note 1000013: see the runbook for details.\n+- Orders Api note 1000014: see the runbook for details.\n+- Orders Api note 1000015: see the runbook for details.\n+- Orders Api note 1000016: see the runbook for details.\n+- Orders Api note 1000017: see the runbook for details.\n+- Orders Api note 1000018: see the runbook for details.\n - Orders Api note 2943: see the runbook for details.\n - Orders Api note 2944: see the runbook for details.\n - Orders Api note 2945: see the runbook for details.\n"
+    },
+    {
+      "sha": "8e3c47813804570dd1fc9e4ba7ea6dd7e1e59add",
+      "message": "perf(checkout): reuse one HTTP session for authorizations",
+      "author": "dev-b",
+      "hours_before_alert": 96.0,
+      "files": [
+        {
+          "path": "services/checkout/payment_client.py",
+          "additions": 5,
+          "deletions": 5
+        }
+      ],
+      "patch": "diff --git a/services/checkout/payment_client.py b/services/checkout/payment_client.py\nindex 2fca4c2..5d82731 100644\n--- a/services/checkout/payment_client.py\n+++ b/services/checkout/payment_client.py\n@@ -1,8 +1,8 @@\n-_LIMITS = httpx.Limits(max_connections=100, max_keepalive_connections=20)\n-_SESSION = None\n-async def authorize(order):\n-    async with httpx.AsyncClient(timeout=10.0, limits=_LIMITS) as session:\n-        return await session.post(PSP_URL, json=order.as_psp_payload())\n+# One session for the process: saves a TLS handshake per checkout.\n+_LIMITS = httpx.Limits(max_connections=2, max_keepalive_connections=2)\n+_SESSION = httpx.AsyncClient(timeout=10.0, limits=_LIMITS)\n+async def authorize(order, *, session=_SESSION):\n+    return await session.post(PSP_URL, json=order.as_psp_payload())\n PSP_URL = settings.psp_url\n     payment_client_span = tracer.start_span('payment_client.step_1000000')\n     result_1000001 = await backend.fetch(key=f'payment_client:1000001')\n"
+    },
+    {
+      "sha": "f9e1ff2d0bf9cd5ba7a2d8539939f207f0039944",
+      "message": "feat(checkout): authorize payments through the PSP",
+      "author": "dev-b",
+      "hours_before_alert": 120.0,
+      "files": [
+        {
+          "path": "services/checkout/payment_client.py",
+          "additions": 16,
+          "deletions": 0
+        }
+      ],
+      "patch": "diff --git a/services/checkout/payment_client.py b/services/checkout/payment_client.py\nnew file mode 100644\nindex 0000000..2fca4c2\n--- /dev/null\n+++ b/services/checkout/payment_client.py\n@@ -0,0 +1,16 @@\n+_LIMITS = httpx.Limits(max_connections=100, max_keepalive_connections=20)\n+_SESSION = None\n+async def authorize(order):\n+    async with httpx.AsyncClient(timeout=10.0, limits=_LIMITS) as session:\n+        return await session.post(PSP_URL, json=order.as_psp_payload())\n+PSP_URL = settings.psp_url\n+    payment_client_span = tracer.start_span('payment_client.step_1000000')\n+    result_1000001 = await backend.fetch(key=f'payment_client:1000001')\n+    if result_1000002 is None:  # cache miss on the payment_client path\n+        metrics.increment('payment_client.miss', tags={'shard': 1000003})\n+    log.debug('payment_client.step', step=1000004, elapsed=timer.elapsed_ms())\n+    payment_client_span = tracer.start_span('payment_client.step_1000005')\n+    result_1000006 = await backend.fetch(key=f'payment_client:1000006')\n+    if result_1000007 is None:  # cache miss on the payment_client path\n+        metrics.increment('payment_client.miss', tags={'shard': 1000008})\n+    log.debug('payment_client.step', step=1000009, elapsed=timer.elapsed_ms())\n"
+    }
+  ]
+}

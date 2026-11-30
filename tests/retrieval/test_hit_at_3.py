@@ -8,8 +8,8 @@ tested everywhere, including CI, with no API key.
 Needs Postgres:  docker compose up -d db && uv run pytest -m retrieval_live -s
 
 Two gates, both measured on the production fetch depth:
-  hit@3  >= 10/11 — the right runbook reaches the brief at all
-  rank@1 >= 9/11  — it reaches the brief *first*
+  hit@3  >= 11/12 — the right runbook reaches the brief at all
+  rank@1 >= 10/12 — it reaches the brief *first*
 
 rank@1 exists because hit@3 alone is blind to the failure actually observed in
 production: an unrelated runbook outranking the right one while both sit in the
@@ -52,11 +52,12 @@ EXPECTED_RUNBOOK = {
     "auth_key_rotation": "auth-sessions",
     "hotfix_regression": "orders-database",
     "partial_revert": "checkout-service",
+    "release_train": "checkout-service",
     "shared_db_saturation": "orders-database",
 }
 
-HIT_AT_3_MIN = 10
-RANK_AT_1_MIN = 9
+HIT_AT_3_MIN = 11
+RANK_AT_1_MIN = 10
 # Diagnostic only: when a runbook misses the production window, re-query deep enough
 # to report where it actually landed instead of just "absent".
 DEEP_FETCH = 50

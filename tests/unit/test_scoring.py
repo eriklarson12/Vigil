@@ -17,7 +17,7 @@ from tests.conftest import (
     load_scenario,
     planted_culprit,
 )
-from vigil.commits.github import load_fixture_commits
+from vigil.commits.github import fixture_candidates, load_fixture_commits, load_fixture_deployments
 from vigil.commits.scoring import glob_to_regex, score_commits
 from vigil.config import get_settings
 
@@ -127,8 +127,10 @@ def _service_for(name: str) -> str:
 
 
 def _score_scenario(name: str, catalog, service: str | None = None):
+    """Score the candidates triage would pick: the deployed range if one resolves."""
     settings = get_settings()
-    commits = load_fixture_commits(settings, name, ALERT_TIME)
+    deployments = load_fixture_deployments(settings, name, ALERT_TIME)
+    commits = fixture_candidates(settings, name, ALERT_TIME, deployments)
     scenario = load_scenario(name)
     service = service or _service_for(name)
     deploys = [

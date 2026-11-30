@@ -30,6 +30,8 @@ export interface IncidentEvent {
 
 export type FeatureKey = 'f_time' | 'f_path' | 'f_risk' | 'f_size' | 'f_msg' | 'f_deploy'
 export type FeatureScores = Record<FeatureKey, number>
+/** As persisted: `anchor` says whether f_time decayed from the deploy or the commit (R19). */
+export type StoredFeatureScores = FeatureScores & { anchor?: 'deploy' | 'commit' }
 
 export interface CommitFile {
   path: string
@@ -49,7 +51,7 @@ export interface CommitCandidate {
   committed_at: string | null
   files: CommitFile[] | null
   heuristic_score: number | null
-  feature_scores: FeatureScores | null
+  feature_scores: StoredFeatureScores | null
   llm_rank: number | null
   llm_confidence: number | null
   llm_rationale: string | null

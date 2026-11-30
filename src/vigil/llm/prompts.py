@@ -79,7 +79,8 @@ def build_commit_ranking_prompt(
         commit = c["commit"]
         parts += [
             f"### Commit {commit['sha'][:SHORT_SHA]} — heuristic score {c['score']:.2f}",
-            f"author: {commit['author']}   committed: {commit['committed_at']}",
+            f"author: {commit['author']}   committed: {commit['committed_at']}"
+            + (f"   deployed: {commit['deployed_at']}" if commit.get("deployed_at") else ""),
             f"message: {commit['message']}",
             "files: "
             + ", ".join(f"{f['path']} (+{f['additions']}/-{f['deletions']})" for f in commit["files"]),

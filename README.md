@@ -6,7 +6,7 @@
 
 [![CI](https://github.com/eriklarson12/Vigil/actions/workflows/ci.yml/badge.svg)](https://github.com/eriklarson12/Vigil/actions/workflows/ci.yml)
 [![Live dashboard](https://img.shields.io/badge/demo-live%20dashboard-4D8DFF)](https://tryvigil.vercel.app)
-[![Tests](https://img.shields.io/badge/tests-477%20passing-34D399)](#development--testing)
+[![Tests](https://img.shields.io/badge/tests-524%20passing-34D399)](#development--testing)
 [![Python](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white)](https://www.python.org/)
 [![React](https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=black)](https://react.dev/)
 
@@ -31,16 +31,17 @@ The first ten minutes of an incident go to gathering context: what changed, who 
 ## Engineering Highlights
 
 - **Three LLM calls per incident, maximum.** Deterministic scoring ranks every commit on six features (recency, path match, risky files, diff size, message signals, deploy correlation) before the model sees anything, and re-ranking is folded into the brief call. What remains is ranking, brief, and postmortem, which keeps an alert storm inside a free tier.
+- **Suspects are what was deployed, not what was written.** When the deployment before the latest one is known, the candidates are the commits that deploy shipped, read from GitHub's compare endpoint, and recency decays from when they went live. A commit written four days ago and deployed ten minutes ago is a suspect; a fresh commit nobody has deployed is not. With no range to compare, the candidates are the last 48 hours of commits and recency decays from commit time, and every score records which anchor it used.
 - **The model never decides anything consequential.** SEV1 through SEV4 come from a rules table over the service catalog (tier, user-facing, dependency fan-out) plus a BFS blast radius. A commit matching no path and no deploy window is scaled by 0.3, and nothing below the score floor is offered as a culprit: `cert_expiry` proves the pipeline reports "no likely culprit identified" instead.
 - **The brief always posts.** Every node degrades on its own: no commits, empty retrieval, model down, budget exhausted. If all three LLM calls fail, a deterministic Block Kit brief ships from the heuristics alone, carrying severity, the culprit and its confidence, a runbook excerpt, and a "Mark resolved" button. A brief with gaps beats silence at 3am.
 - **The fix is one click away, and a human makes it.** When the culprit clears 0.65 confidence and the verdict says to undo it, the brief adds a "Propose revert PR" button. The click is the approval. Vigil builds the revert on top of the current default branch through GitHub's Git Data API, refuses merge commits and any file changed since the culprit, and opens a PR it never merges. It writes with a separate token, so the read-only one never gains write access, and a retried click resumes its own branch instead of opening a second PR.
 - **The postmortem writes itself.** Resolving an incident, in Slack or over the API, starts a second graph that reads the timeline the pipeline already recorded and posts a blameless write-up in the brief's own thread.
 - **Action items become issues, exactly once.** Each postmortem action item is filed as a labeled GitHub issue. Filing runs after the postmortem graph, so the resume tick can finish a run a killed container left behind. Each URL is stored the moment it exists, and a hidden marker in every issue body lets a retry adopt an issue whose URL never reached Postgres instead of filing it twice.
 - **Detection feeds the same pipeline as alerts.** With `ANOMALY_DETECTION=on`, each resume tick runs a z-score check over per-service rpm and error-rate series: a 3 hour baseline, and three consecutive points above 3 sigma. A hit becomes an Alertmanager-shaped `AnomalyDetected` alert that goes through the webhook's own ingest function, so dedup, grouping, triage, and the brief are unchanged. The alert's start time is the first point of the anomalous run, so the next tick over the same spike dedups instead of paging again. No model call is involved.
-- **Retrieval starts from the link the alert already carries.** When an alert's `runbook_url` names a known runbook, that runbook leads the brief without a search. The remaining slots come from vector and full-text results fused with RRF, boosted when the runbook is tagged for the failing service. On the eleven scenarios the fusion ties either arm alone, and the [ablation](#retrieval-quality) says so.
+- **Retrieval starts from the link the alert already carries.** When an alert's `runbook_url` names a known runbook, that runbook leads the brief without a search. The remaining slots come from vector and full-text results fused with RRF, boosted when the runbook is tagged for the failing service. On the twelve scenarios the fusion ties either arm alone, and the [ablation](#retrieval-quality) says so.
 - **Postgres is the queue.** `FOR UPDATE SKIP LOCKED` with a stale-claim reclaim after 10 minutes handles dozens of alerts a day without Kafka, Celery, or Redis. The same database holds vectors, checkpoints, and the LLM budget, so the entire system is one managed dependency.
 - **Scale-to-zero survives mid-incident death.** A GitHub Actions cron POSTs `/internal/resume` every 15 minutes; the request itself wakes the container, and the tick reclaims stranded triage runs, resumes checkpointed graphs, generates missing postmortems, and prunes old rows to stay inside the 0.5 GB free tier.
-- **Eleven scenarios, entirely offline.** `vigil-sim` fires Alertmanager-format alerts with planted culprits, so the whole pipeline is demonstrable and regression-testable with no API key, no network, and no live model calls.
+- **Twelve scenarios, entirely offline.** `vigil-sim` fires Alertmanager-format alerts with planted culprits, so the whole pipeline is demonstrable and regression-testable with no API key, no network, and no live model calls.
 
 ## Tech Stack
 
@@ -128,7 +129,7 @@ curl -X POST -H "Authorization: Bearer dev-token" localhost:8000/internal/resume
 
 ## Demo scenarios
 
-Eleven scenarios ship with the simulator, each with its own commit history, deploy events, and
+Twelve scenarios ship with the simulator, each with its own commit history, deploy events, and
 alert. `--scenario <name>` is the only thing that changes between runs.
 
 Every planted culprit in the table below is a real commit in
@@ -150,11 +151,16 @@ uv run vigil-sim demo --scenario shared_db_saturation
 | `partial_revert` | PaymentFailures, checkout, SEV1 | pricing change whose revert is merged but undeployed | a teammate's revert as evidence |
 | `shared_db_saturation` | ConnectionPoolExhausted, payments-db, SEV1 | statement timeout raised to 60s | blast radius through a shared dependency |
 | `auth_key_rotation` | TokenValidationFailures, auth, SEV3 | JWKS rotation that drops the old key | internal service, user-facing fan-out |
+| `release_train` | HighLatency, checkout, SEV1 | payment pool capped at 2 connections, written 4 days before its deploy | deploy-anchored candidates |
 | `cert_expiry` | TLSHandshakeErrors, checkout, SEV1 | **none exists** | the honest "no culprit found" path |
 | `ambiguous_latency` | LatencyBudgetBurn, checkout, SEV2 | **three plausible, none proven** | a measured false culprit (see Evaluation) |
 
-The last five are where the design shows. `partial_revert` ranks an older commit above the fresher
+The last six are where the design shows. `partial_revert` ranks an older commit above the fresher
 one on top of it, because that fresher one is a `Revert` naming it, merged but never deployed.
+`release_train` is the case a commit-time window cannot reach: its culprit was written 96 hours
+before the alert and shipped in a release 12 minutes before it, while three fresher checkout commits
+sit on `main` undeployed. Scored by commit time, the culprit is not even a candidate and a tax fix
+from 6 hours earlier takes first place.
 `shared_db_saturation` and `auth_key_rotation` alert on services no user touches and still page
 correctly, naming the user-facing dependents from the service graph. `cert_expiry` and
 `ambiguous_latency` are the negative cases. In `cert_expiry` no commit clears the scorer's floor,
@@ -212,7 +218,7 @@ Every value is an environment variable; nothing is hardcoded. Defaults run the f
 | `SLACK_SIGNING_SECRET` | | Verifies the brief's button requests |
 | `DASHBOARD_URL` | | CORS allowlist entry and the target of the brief's Dashboard button |
 | `SERVICES_FILE` | | Service catalog path (default `services.yaml`) |
-| `COMMIT_LOOKBACK_HOURS` | | Commit window scored per incident (default `48`) |
+| `COMMIT_LOOKBACK_HOURS` | | Window for deployments, and for commits when no deploy range resolves (default `48`) |
 | `RATE_LIMIT_PER_MIN` | | Requests per minute per sender on the webhook and Slack routes before a `429` (default `60`) |
 | `ANOMALY_DETECTION` | | `on` runs the z-score detector over `metric_points` on each resume tick (default `off`) |
 
@@ -231,13 +237,13 @@ Every value is an environment variable; nothing is hardcoded. Defaults run the f
 ## Development & Testing
 
 ```bash
-# Backend: 338 unit tests, plus suites that need the database container
+# Backend: 381 unit tests, plus suites that need the database container
 uv run pytest                     # unit only, no services
-uv run pytest -m integration      # 65 tests against real Postgres, incl. the full pipeline
+uv run pytest -m integration      # 66 tests against real Postgres, incl. the full pipeline
 uv run pytest -m retrieval_live   # 6 retrieval-quality tests against recorded embeddings
 uv run ruff check .
 
-# Dashboard: 68 tests
+# Dashboard: 71 tests
 cd frontend
 npm run test -- --run
 npm run lint
@@ -277,17 +283,17 @@ Several suites exist for failures this system could otherwise hide:
 
 ## Evaluation
 
-Commit ranking is measured against the live model, not the recorded responses CI replays. `scripts/eval_ranking.py` builds the production ranking prompt for each of the 11 synthetic scenarios (4 to 5 commits in the window each, of which the 2 or 3 that clear the heuristic floor reach the model) and sends it 3 times. Measured with `gemini-3.6-flash` on 2026-11-24 and 2026-11-25; the free tier's 20 requests a day split the 30 calls across both days.
+Commit ranking is measured against the live model, not the recorded responses CI replays. `scripts/eval_ranking.py` builds the production ranking prompt for each of the 12 synthetic scenarios (3 to 5 candidate commits each, of which the 2 or 3 that clear the heuristic floor reach the model) and sends it 3 times. Measured with `gemini-3.6-flash` on 2026-11-24 and 2026-11-25, and `release_train`'s 3 calls on 2026-11-29; the free tier allows 20 requests a day.
 
 | | Heuristic only | Heuristic + model |
 |---|---|---|
-| Planted culprit named, 9 scenarios | 9/9 | 24/27 runs (8/9 scenarios) |
+| Planted culprit named, 10 scenarios | 10/10 | 27/30 runs (9/10 scenarios) |
 | False culprit, 2 scenarios with none | 1/2 | 3/3 runs on the 1 that reaches the model |
-| Same answer in all 3 runs | n/a | 10/10 scenarios |
+| Same answer in all 3 runs | n/a | 11/11 scenarios |
 
 What these numbers do and do not show:
 
-- The heuristic weights were written against these same scenarios, so 9/9 shows they fit them. It says nothing about real repositories; the backtest below does.
+- The heuristic weights were written against these same scenarios, so 10/10 shows they fit them. It says nothing about real repositories; the backtest below does.
 - The model sees each candidate's heuristic score. It agreed with the heuristic's first pick everywhere except `dependency_bump`, where it blamed a retry decorator in the orders HTTP client over the `httpx` upgrade, at 0.90 confidence in all 3 runs.
 - `cert_expiry` has no candidate above the floor, so no call is made. `ambiguous_latency` has no culprit either, and the model names the batching commit at 0.85 every run, so its demo brief blames that commit.
 - On this evidence the model adds a written rationale per commit, not accuracy. Every scenario was written by the author of the scorer.
@@ -322,12 +328,12 @@ Reproduce with `./scripts/safe-run.sh --llm-live uv run python scripts/eval_rank
 
 Runbook retrieval is regression-tested against real embeddings without spending a single API call. Recorded Gemini vectors for every runbook chunk and every scenario query are committed, so CI replays them and measures retrieval itself rather than the SQL plumbing around it. Recording is incremental: adding a runbook or a scenario embeds only what is new and carries the rest over untouched.
 
-Two gates run at the production fetch depth across all eleven scenarios: `hit@3` (the right runbook reaches the brief at all) must be at least 10 of 11, and `rank@1` (it reaches the brief first) at least 9 of 11. `rank@1` exists because `hit@3` alone is blind to the failure actually observed in production, where an unrelated runbook outranked the right one while both sat in the top 3.
+Two gates run at the production fetch depth across all twelve scenarios: `hit@3` (the right runbook reaches the brief at all) must be at least 11 of 12, and `rank@1` (it reaches the brief first) at least 10 of 12. `rank@1` exists because `hit@3` alone is blind to the failure actually observed in production, where an unrelated runbook outranked the right one while both sat in the top 3.
 
 | Metric | Gate | Current |
 |---|---|---|
-| `hit@3` | 10/11 | **11/11** |
-| `rank@1` | 9/11 | **10/11** |
+| `hit@3` | 11/12 | **12/12** |
+| `rank@1` | 10/12 | **11/12** |
 
 The scenario alerts are written the way an Alertmanager rule would template them: a metric, a threshold, a duration, and the route or pod affected. They never name a changed file, a config key, a deploy, or a cause, and `tests/unit/test_scenario_hygiene.py` fails the build if one does. Before that rewrite on 2026-11-24, several annotations stated the diagnosis outright and `rank@1` was 11/11. Since it, `dependency_bump` ranks its runbook second, behind `orders-database`.
 
@@ -335,12 +341,12 @@ The same test prints both numbers for each arm alone, for the fusion without the
 
 | Configuration | `hit@3` | `rank@1` | Not ranked first |
 |---|---|---|---|
-| Vector only | 11/11 | 10/11 | `dependency_bump` (3rd) |
-| Keyword only | 11/11 | 10/11 | `partial_revert` (2nd) |
-| Hybrid (RRF) | 11/11 | 10/11 | `dependency_bump` (2nd) |
-| Hybrid + tag boost (production) | 11/11 | 10/11 | `dependency_bump` (2nd) |
+| Vector only | 12/12 | 11/12 | `dependency_bump` (3rd) |
+| Keyword only | 12/12 | 10/12 | `partial_revert` (2nd), `release_train` (3rd) |
+| Hybrid (RRF) | 12/12 | 11/12 | `dependency_bump` (2nd) |
+| Hybrid + tag boost (production) | 12/12 | 11/12 | `dependency_bump` (2nd) |
 
-Hybrid does not beat vector-only here. The arms miss different scenarios: the fusion gets `partial_revert` right where the keyword arm alone does not, and lifts `dependency_bump` from third to second, but neither headline number moves. The tag boost changes nothing, because five of the seven runbooks are tagged `checkout`. Eleven queries over seven runbooks cannot separate these configurations. They show the fusion costs nothing on this corpus. They do not show it helps.
+Hybrid does not beat vector-only here. The arms miss different scenarios: the fusion gets `partial_revert` and `release_train` right where the keyword arm alone does not, and lifts `dependency_bump` from third to second, but neither headline number moves against vector-only. The tag boost changes nothing, because five of the seven runbooks are tagged `checkout`. Twelve queries over seven runbooks cannot separate these configurations. They show the fusion costs nothing on this corpus. They do not show it helps.
 
 Alertmanager rules usually carry a `runbook_url` annotation, and on a corpus this small that link does more than any ranking. When its last path segment equals a runbook slug, that runbook's chunk nearest the query is pinned first with `source: "annotation"`, and retrieval fills the other slots under the same cap of 4 chunks from 2 runbooks. A missing or unknown URL changes nothing. `cert_expiry` carries one. The tables above score retrieval alone, so the pin does not count toward them.
 
@@ -359,7 +365,7 @@ Live on Azure Container Apps at [`/healthz`](https://vigil-app.yellowpond-d0a0df
 
 ## Limitations
 
-- **The demo data is synthetic.** Alerts come from `vigil-sim` and commit history replays from fixtures, so deployed incidents are reproducible rather than real. The commits are genuine: the fixtures are built into [a public repo](https://github.com/eriklarson12/vigil-demo-shop) and read back through the live GitHub client, so every culprit link opens the planted diff. Production stays on fixtures by design, since a live fetch only looks back 48 hours.
+- **The demo data is synthetic.** Alerts come from `vigil-sim` and commit history replays from fixtures, so deployed incidents are reproducible rather than real. The commits are genuine: the fixtures are built into [a public repo](https://github.com/eriklarson12/vigil-demo-shop) and read back through the live GitHub client, so every culprit link opens the planted diff. Production stays on fixtures by design: the demo commits are months old, and a live fetch reaches only the last 48 hours of commits or the ranges of deployments recorded in that window.
 - **The dashboard is read-only and unauthenticated.** That is deliberate for synthetic data. Add authentication before pointing it at anything real; the state-changing endpoints already require a bearer token.
 - **Free-tier quotas are a hard ceiling.** A Postgres-backed daily budget stops generation calls at `LLM_DAILY_BUDGET`, and Vigil falls back to the lighter model and then to the deterministic brief rather than queueing spend.
 - **The first request after idle is slow.** Scale-to-zero plus a Neon cold start means a few seconds on the first hit, which is the cost of the $0 budget.

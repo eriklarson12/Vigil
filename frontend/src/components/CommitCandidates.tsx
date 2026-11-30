@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { track } from '../analytics'
 import { firstLine, formatTimestamp, percent, shortSha } from '../format'
-import { FEATURE_LABELS, FEATURE_ORDER, breakdown, WEIGHTS } from '../scoring'
+import { FEATURE_ORDER, breakdown, featureLabel, WEIGHTS } from '../scoring'
 import type { CommitCandidate } from '../types'
 import { Empty } from './Panel'
 import { FeatureBar, FeatureLegend } from './FeatureBar'
@@ -116,7 +116,7 @@ function Details({ candidate }: { candidate: CommitCandidate }) {
               const seg = data.segments.find((s) => s.key === key)!
               return (
                 <tr key={key}>
-                  <td className="py-0.5 font-sans">{FEATURE_LABELS[key]}</td>
+                  <td className="py-0.5 font-sans">{featureLabel(key, candidate.feature_scores)}</td>
                   <td className="text-right">{seg.value.toFixed(4)}</td>
                   <td className="text-right text-slate-500">{WEIGHTS[key].toFixed(2)}</td>
                   <td className="text-right">{seg.contribution.toFixed(4)}</td>

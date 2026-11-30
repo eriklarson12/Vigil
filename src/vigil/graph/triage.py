@@ -15,6 +15,7 @@ from langgraph.graph import END, START, StateGraph
 from psycopg.rows import dict_row
 from psycopg.types.json import Json
 
+from vigil.commits.candidates import deployed_shas
 from vigil.commits.github import fetch_candidates, fetch_deployments
 from vigil.commits.schemas import CommitAnalysis
 from vigil.commits.scoring import score_commits
@@ -91,9 +92,12 @@ def build_triage_graph(deps: Deps, checkpointer: Any = None):
         return {"service": service, "errors": {}, "llm_calls_used": 0}
 
     async def _record_deployments(
-        *, repo: str, starts_at: datetime, scenario_hint: str | None
+        *, repo: str, deployments: list[dict[str, Any]], commits: list[dict[str, Any]]
     ) -> int:
-        """Repo-level deployments -> one deploy_events row per (service in repo, sha).
+        """Repo-level deployments -> one deploy_events row per (service in repo, deployment).
+
+        A deployment with a resolved range ships every commit in it; one without ships
+        its head sha alone (candidates.deployed_shas).
 
         Two invariants a future edit could break silently:
 
@@ -106,13 +110,14 @@ def build_triage_graph(deps: Deps, checkpointer: Any = None):
            scenarios — so a row written for a non-alerting service can never raise
            f_deploy in the incident that wrote it, nor in the next one.
         """
-        deployments = await fetch_deployments(
-            repo=repo, settings=settings, starts_at=starts_at, scenario_hint=scenario_hint
-        )
         names = deps.catalog.services_for_repo(repo)
         if not deployments or not names:
             return 0
-        rows = [(name, [d["sha"]], d["finished_at"]) for d in deployments for name in names]
+        rows = [
+            (name, deployed_shas(commits, d), d["finished_at"])
+            for d in deployments
+            for name in names
+        ]
         async with deps.pool.connection() as conn:
             async with conn.cursor() as cur:
                 await cur.executemany(
@@ -130,26 +135,40 @@ def build_triage_graph(deps: Deps, checkpointer: Any = None):
             return {"commits": [], "errors": {"fetch_commits": "unknown service or no repo configured"}}
         starts_at = _parse(state["alert"]["starts_at"])
         scenario_hint = state["alert"].get("labels", {}).get("scenario")
+        errors: dict[str, str] = {}
+        # Degrade separately from the commit fetch: @degrading returns errors with no
+        # `commits` key at all, so letting a deployments failure reach it would discard
+        # a good commit list and render the brief as "commit analysis unavailable".
+        # Without deployments the candidates fall back to the commit-time window.
+        try:
+            deployments = await fetch_deployments(
+                repo=service["repo"], settings=settings, starts_at=starts_at,
+                scenario_hint=scenario_hint,
+            )
+        except Exception as exc:  # noqa: BLE001 - see above; commits still ship
+            deployments = []
+            errors["fetch_deployments"] = f"{type(exc).__name__}: {exc}"[:300]
         commits = await fetch_candidates(
             repo=service["repo"],
             settings=settings,
             starts_at=starts_at,
             scenario_hint=scenario_hint,
+            deployments=deployments,
         )
-        for c in commits:
-            c["committed_at"] = _iso(c["committed_at"])
-        out: dict[str, Any] = {"commits": commits}
-        # Degrade separately from the commit fetch: @degrading returns errors with no
-        # `commits` key at all, so letting a deployments failure reach it would discard
-        # a good commit list and render the brief as "commit analysis unavailable" —
-        # blanking the headline over one 0.10-weight feature.
         try:
             recorded = await _record_deployments(
-                repo=service["repo"], starts_at=starts_at, scenario_hint=scenario_hint
+                repo=service["repo"], deployments=deployments, commits=commits
             )
             log.info("deployments_recorded", rows=recorded, repo=service["repo"])
-        except Exception as exc:  # noqa: BLE001 - see above; commits still ship
-            out["errors"] = {"fetch_deployments": f"{type(exc).__name__}: {exc}"[:300]}
+        except Exception as exc:  # noqa: BLE001 - same contract as the fetch above
+            errors["fetch_deployments"] = f"{type(exc).__name__}: {exc}"[:300]
+        for c in commits:
+            c["committed_at"] = _iso(c["committed_at"])
+            if c.get("deployed_at"):
+                c["deployed_at"] = _iso(c["deployed_at"])
+        out: dict[str, Any] = {"commits": commits}
+        if errors:
+            out["errors"] = errors
         return out
 
     @degrading("score_commits")
@@ -165,7 +184,14 @@ def build_triage_graph(deps: Deps, checkpointer: Any = None):
                     (service["name"],),
                 )
                 deploys = await cur.fetchall()
-        parsed = [dict(c, committed_at=_parse(c["committed_at"])) for c in commits]
+        parsed = [
+            dict(
+                c,
+                committed_at=_parse(c["committed_at"]),
+                **({"deployed_at": _parse(c["deployed_at"])} if c.get("deployed_at") else {}),
+            )
+            for c in commits
+        ]
         scores = score_commits(
             parsed,
             service=service["name"],
