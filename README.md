@@ -2,7 +2,7 @@
 
 # Vigil
 
-**An autonomous incident responder: production alert to Slack brief in under a minute.**
+**An autonomous incident responder: production alert to Slack brief in a median of 23 seconds.**
 
 [![CI](https://github.com/eriklarson12/Vigil/actions/workflows/ci.yml/badge.svg)](https://github.com/eriklarson12/Vigil/actions/workflows/ci.yml)
 [![Live dashboard](https://img.shields.io/badge/demo-live%20dashboard-4D8DFF)](https://tryvigil.vercel.app)
@@ -26,7 +26,7 @@ The whole thing runs on free tiers at $0/month: Gemini free tier, Neon Postgres,
 
 ## The problem
 
-The first ten minutes of an incident go to gathering context: what changed, who owns this, where is the runbook, how bad is it. Vigil does that gathering in seconds, so on-call starts at the "act" step instead of the "search" step.
+The first ten minutes of an incident go to gathering context: what changed, who owns this, where is the runbook, how bad is it. Vigil does that gathering before the brief posts (23 seconds at the median, measured below), so on-call starts at the "act" step instead of the "search" step.
 
 ## Engineering Highlights
 
@@ -40,7 +40,7 @@ The first ten minutes of an incident go to gathering context: what changed, who 
 - **Detection feeds the same pipeline as alerts.** With `ANOMALY_DETECTION=on`, each resume tick runs a z-score check over per-service rpm and error-rate series: a 3 hour baseline, and three consecutive points above 3 sigma. A hit becomes an Alertmanager-shaped `AnomalyDetected` alert that goes through the webhook's own ingest function, so dedup, grouping, triage, and the brief are unchanged. The alert's start time is the first point of the anomalous run, so the next tick over the same spike dedups instead of paging again. No model call is involved.
 - **Retrieval starts from the link the alert already carries.** When an alert's `runbook_url` names a known runbook, that runbook leads the brief without a search. The remaining slots come from vector and full-text results fused with RRF, boosted when the runbook is tagged for the failing service. On the twelve scenarios the fusion ties either arm alone, and the [ablation](#retrieval-quality) says so.
 - **Postgres is the queue.** `FOR UPDATE SKIP LOCKED` with a stale-claim reclaim after 10 minutes handles dozens of alerts a day without Kafka, Celery, or Redis. The same database holds vectors, checkpoints, and the LLM budget, so the entire system is one managed dependency.
-- **Scale-to-zero survives mid-incident death.** A GitHub Actions cron POSTs `/internal/resume` every 15 minutes; the request itself wakes the container, and the tick reclaims stranded triage runs, resumes checkpointed graphs, generates missing postmortems, and prunes old rows to stay inside the 0.5 GB free tier.
+- **Scale-to-zero survives mid-incident death.** Every graph checkpoints after each node, so a killed container loses no finished work. The next webhook's drain reclaims a triage claim older than 10 minutes and resumes it from its checkpoint. `POST /internal/resume`, the resume tick, does the rest: it resumes checkpointed graphs, generates missing postmortems, and prunes old rows to stay inside the 0.5 GB free tier. The request itself wakes the container.
 - **Twelve scenarios, entirely offline.** `vigil-sim` fires Alertmanager-format alerts with planted culprits, so the whole pipeline is demonstrable and regression-testable with no API key, no network, and no live model calls.
 
 ## Tech Stack
@@ -69,7 +69,7 @@ flowchart LR
     API --> GH[GitHub REST API]
     API <--> SLACK[Slack]
     DASH[React dashboard on Vercel] -->|REST| API
-    TICK[GitHub Actions cron, 15 min] -->|wakes app| API
+    TICK[Resume tick, run by hand] -->|wakes app| API
 ```
 
 Every inbound signal is an HTTP request and every piece of state lives in Postgres. The container is killed routinely by scale-to-zero, and an in-flight incident resumes from its LangGraph checkpoint exactly once, with no duplicate LLM spend.
@@ -263,7 +263,7 @@ Several suites exist for failures this system could otherwise hide:
 ## API Reference
 
 <details>
-<summary><b>Ten endpoints</b>: ingest, Slack interactions and slash command, dashboard reads, operator actions, cron tick</summary>
+<summary><b>Ten endpoints</b>: ingest, Slack interactions and slash command, dashboard reads, operator actions, resume tick</summary>
 
 | Method | Path | Description |
 |---|---|---|
@@ -276,7 +276,7 @@ Several suites exist for failures this system could otherwise hide:
 | `GET` | `/api/metrics/{service}` | The last 24 hours of the service's rpm and error-rate points |
 | `POST` | `/api/incidents/{id}/resolve` | Manual resolve, starts the postmortem graph (bearer token) |
 | `DELETE` | `/api/incidents/{id}` | Hard-delete one incident with its alerts, timeline, candidates, postmortem, and graph checkpoints (bearer token) |
-| `POST` | `/internal/resume` | Cron tick: detect anomalies, reclaim stale work, resume checkpoints, finish stranded revert PRs and action-item issues, prune (bearer token) |
+| `POST` | `/internal/resume` | Resume tick: detect anomalies, reclaim stale work, resume checkpoints, finish stranded revert PRs and action-item issues, prune (bearer token) |
 | `GET` | `/healthz` | Liveness check, and the request that wakes a scaled-to-zero container |
 
 </details>
@@ -361,16 +361,28 @@ Live on Azure Container Apps at [`/healthz`](https://vigil-app.yellowpond-d0a0df
 - **Dashboard → Vercel**, root directory `frontend/`, with `VITE_API_URL` pointed at the container app.
 - Set `DASHBOARD_URL` on the API to the Vercel origin: it is both the CORS allowlist entry and the target of the brief's Dashboard button.
 - The webhook and both Slack routes answer `429` with `Retry-After` past `RATE_LIMIT_PER_MIN`, counted per authenticated sender after the token or signature check.
-- A scheduled workflow POSTs `/internal/resume` every 15 minutes, which is what makes scale-to-zero safe.
+- `resume-tick.yml` POSTs `/internal/resume` on a cron, and the request wakes the container. **It is disabled in production.** Each tick keeps the 0.5 vCPU, 1 GiB replica up for its cold start plus the 300 second cooldown, about 350 seconds. At the written 15 minute cadence that is roughly 504,000 vCPU-seconds a month against a free grant of 180,000, about $10 a month at East US list prices. The tick runs by hand instead: `curl -X POST -H "Authorization: Bearer $RESUME_TOKEN" $APP_URL/internal/resume`.
+
+### Measured timings
+
+| What | Measured | When |
+|---|---|---|
+| Incident to brief posted, p50 / p90 | 23 s / 62 s | 15 production incidents, 2026-08-10 to 2026-09-02 (the Stats page's MTTA) |
+| Cold start, first request to `/healthz` | 51 s (54 s on 2026-11-10) | 2026-11-30 |
+| Warm `/healthz` | 0.4 s | 2026-11-30 |
+| Gap between scheduled resume ticks, cron `*/15` | 20 to 77 min, median 37 | 30 runs on 2026-08-19 |
+
+The brief time starts when the incident row is written, so it excludes the cold start. An alert that lands on an idle container waits about 51 seconds more. A triage killed mid-run resumes on the next webhook at least 10 minutes after its claim, or on a manual tick. A postmortem killed mid-run waits for a manual tick. GitHub runs scheduled workflows late, so even enabled, the `*/15` tick left gaps of up to 77 minutes in that sample.
 
 ## Limitations
 
 - **The demo data is synthetic.** Alerts come from `vigil-sim` and commit history replays from fixtures, so deployed incidents are reproducible rather than real. The commits are genuine: the fixtures are built into [a public repo](https://github.com/eriklarson12/vigil-demo-shop) and read back through the live GitHub client, so every culprit link opens the planted diff. Production stays on fixtures by design: the demo commits are months old, and a live fetch reaches only the last 48 hours of commits or the ranges of deployments recorded in that window.
 - **The dashboard is read-only and unauthenticated.** That is deliberate for synthetic data. Add authentication before pointing it at anything real; the state-changing endpoints already require a bearer token.
 - **Free-tier quotas are a hard ceiling.** A Postgres-backed daily budget stops generation calls at `LLM_DAILY_BUDGET`, and Vigil falls back to the lighter model and then to the deterministic brief rather than queueing spend.
-- **The first request after idle is slow.** Scale-to-zero plus a Neon cold start means a few seconds on the first hit, which is the cost of the $0 budget.
+- **The first request after idle is slow.** Scale-to-zero plus a Neon cold start took 51 seconds to `/healthz` on 2026-11-30, against 0.4 seconds warm. That is the cost of the $0 budget.
 - **One replica.** The `SKIP LOCKED` queue is built for more, but the free grant is not, so throughput is bounded by a single container. The rate-limit windows and the per-incident triage lock live in process memory for the same reason; a second replica would need both moved into Postgres.
-- **Storage is pruned, not archived.** The Neon free tier is 0.5 GB, so the resume tick trims old incidents and checkpoints on a schedule.
+- **Storage is pruned, not archived.** The Neon free tier is 0.5 GB, so the resume tick trims old incidents and checkpoints. With its cron disabled, pruning runs only when an operator runs the tick.
+- **Recovery is manual in production.** The resume tick's cron is off to stay inside the free grant, so stranded postmortems, and pending revert PRs and action-item issues wait for a manual tick; a stranded triage also resumes on the next webhook.
 
 ---
 
