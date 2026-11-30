@@ -1,0 +1,27 @@
+{
+  "verdicts": [
+    {
+      "sha": "8e3c47813804570dd1fc9e4ba7ea6dd7e1e59add",
+      "rank": 1,
+      "confidence": 0.95,
+      "rationale": "Commit 8e3c478138 reduced httpx max_connections from 100 to 2 in services/checkout/payment_client.py while sharing a single global HTTP session for payment authorizations. Under checkout load, requests queue waiting for an open connection in the tiny 2-connection pool, directly explaining the high latency (4.8s), 10s ingress timeouts (31%), and low CPU usage (20%).",
+      "suggested_action": "revert"
+    },
+    {
+      "sha": "c115850a7ebd74f9b9d14a08ec5af544a0c733be",
+      "rank": 2,
+      "confidence": 0.05,
+      "rationale": "Commit c115850a7e only adds unit tests in services/auth/tests/test_login.py and does not alter production runtime logic in the checkout service.",
+      "suggested_action": "investigate"
+    },
+    {
+      "sha": "1eb7d2cb1ee1ade95a450e407020a94d715ef9fb",
+      "rank": 3,
+      "confidence": 0.0,
+      "rationale": "Commit 1eb7d2cb1e only updates markdown documentation in docs/orders-api.md and has zero impact on application behavior.",
+      "suggested_action": "investigate"
+    }
+  ],
+  "likely_culprit_sha": "8e3c47813804570dd1fc9e4ba7ea6dd7e1e59add",
+  "no_culprit_reason": null
+}

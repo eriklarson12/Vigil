@@ -135,6 +135,9 @@ def score_commits(
 
     Revert special-case (spec §6.2): a `Revert "..."` commit contributes no
     message signal itself, and the commit it reverts gets +0.6 message bonus.
+
+    `f_time` decays from `deployed_at` when the commit carries one (candidates.py) and
+    from `committed_at` otherwise; `feature_scores["anchor"]` records which.
     """
     revert_bonus: dict[str, float] = {}
     for c in commits:
@@ -154,7 +157,7 @@ def score_commits(
             if c["sha"].startswith(prefix) or prefix.startswith(c["sha"]):
                 msg_score = min(1.0, msg_score + bonus)
         features = {
-            "f_time": f_time(c["committed_at"], starts_at),
+            "f_time": f_time(c.get("deployed_at") or c["committed_at"], starts_at),
             "f_path": f_path(files, path_globs, shared_globs),
             "f_risk": f_risk(files),
             "f_size": f_size(files),
@@ -168,7 +171,10 @@ def score_commits(
             {
                 "sha": c["sha"],
                 "score": round(score, 6),
-                "feature_scores": {k: round(v, 6) for k, v in features.items()},
+                "feature_scores": {
+                    **{k: round(v, 6) for k, v in features.items()},
+                    "anchor": "deploy" if c.get("deployed_at") else "commit",
+                },
                 "gated": gated,
             }
         )

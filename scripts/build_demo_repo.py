@@ -20,6 +20,13 @@ Scenario anchors are spaced 96 hours apart, newest last. That clears the 48-hour
 on one scenario can never pull in a neighbour's commits.
 
     uv run python scripts/build_demo_repo.py --out /tmp/vigil-demo-shop
+
+`--append` adds one scenario on top of an existing clone instead, leaving every existing
+commit and sha untouched (roadmap R19 added `release_train` this way). Its commits are
+dated after the clone's HEAD, and the manifest it writes names only that scenario:
+
+    uv run python scripts/build_demo_repo.py --append release_train \
+        --repo <clone> --anchor 2026-11-29T00:00:00Z
 """
 
 import argparse
@@ -44,9 +51,20 @@ AUTHOR_DOMAIN = "vigil-demo.invalid"
 # holding exactly the deleted number of lines reads as a truncation, not an edit.
 NATURAL_SIZE = 24
 
+# Filler indices for --append start here, far above anything a full build reaches, so a
+# generated line can never repeat one already in the repo.
+APPEND_FILLER_START = 1_000_000
+
+
+# Scenarios added to the pushed repo with --append, oldest first. A full build lays the
+# rest out as before and appends these after them, one week apart: release_train spans
+# 120 hours, wider than ANCHOR_SPACING_HOURS allows.
+APPENDED = ["release_train"]
+APPEND_SPACING = timedelta(days=7)
+
 
 def _scenario_order() -> list[str]:
-    stems = sorted(p.stem for p in FIXTURES.glob("*.json"))
+    stems = sorted(p.stem for p in FIXTURES.glob("*.json") if p.stem not in APPENDED)
     return [s for s in stems if s != NEWEST_SCENARIO] + [NEWEST_SCENARIO]
 
 
@@ -301,12 +319,58 @@ def build(out: pathlib.Path, newest_anchor: datetime) -> dict:
         culprit = _load(scenario).get("culprit")
         if culprit:
             manifest[scenario]["culprit"] = manifest[scenario]["shas"][culprit]
+    for i, scenario in enumerate(APPENDED, 1):
+        manifest |= append(out, scenario, newest_anchor + i * APPEND_SPACING)
     return manifest
+
+
+def append(repo: pathlib.Path, scenario: str, anchor: datetime) -> dict:
+    """Commit one scenario's fixture on top of `repo`'s HEAD. Returns its manifest entry."""
+    data = _load(scenario)
+    events = sorted(
+        ({"at": anchor - timedelta(hours=c["hours_before_alert"]), "commit": c} for c in data["commits"]),
+        key=lambda e: e["at"],
+    )
+    head_at = datetime.fromisoformat(_git(repo, "log", "-1", "--format=%cI"))
+    if events[0]["at"] <= head_at:
+        raise SystemExit(f"{scenario}'s first commit ({events[0]['at']}) is not after HEAD ({head_at})")
+
+    filler = Filler()
+    filler._next = APPEND_FILLER_START
+    shas: dict[str, str] = {}
+    for event in events:
+        commit = event["commit"]
+        message = commit["message"]
+        for old, new in shas.items():
+            message = message.replace(old, new)
+        leads = _patch_lines(commit.get("patch", ""), "+")
+        for entry in commit["files"]:
+            target = repo / entry["path"]
+            current = target.read_text(encoding="utf-8").splitlines() if target.exists() else []
+            lines = _apply(
+                current, entry["path"], entry.get("additions", 0), entry.get("deletions", 0),
+                leads, filler,
+            )
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        shas[commit["sha"]] = _commit(repo, message, commit.get("author", "dev"), event["at"])
+
+    culprit = data.get("culprit")
+    return {
+        scenario: {
+            "anchor": anchor.astimezone(UTC).isoformat(),
+            "culprit": shas[culprit] if culprit else None,
+            "shas": shas,
+        }
+    }
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--out", required=True, type=pathlib.Path, help="path to create the repo at")
+    target = parser.add_mutually_exclusive_group(required=True)
+    target.add_argument("--out", type=pathlib.Path, help="path to create the repo at")
+    target.add_argument("--append", metavar="SCENARIO", help="add one scenario to --repo")
+    parser.add_argument("--repo", type=pathlib.Path, help="existing clone, for --append")
     parser.add_argument(
         "--anchor",
         default="now",
@@ -326,11 +390,16 @@ def main() -> None:
     if anchor.tzinfo is None:
         anchor = anchor.replace(tzinfo=UTC)
 
-    manifest = build(args.out, anchor)
+    if args.append:
+        if not args.repo:
+            raise SystemExit("--append needs --repo")
+        manifest = append(args.repo, args.append, anchor)
+    else:
+        manifest = build(args.out, anchor)
     args.manifest.parent.mkdir(parents=True, exist_ok=True)
     args.manifest.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
 
-    print(f"built {args.out} — {sum(len(m['shas']) for m in manifest.values())} commits")
+    print(f"wrote {args.out or args.repo} — {sum(len(m['shas']) for m in manifest.values())} commits")
     for scenario, entry in manifest.items():
         culprit = entry["culprit"]
         print(f"  {scenario:24} {entry['anchor']}  culprit {culprit[:10] if culprit else '(none)'}")

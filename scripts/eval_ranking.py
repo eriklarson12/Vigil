@@ -37,7 +37,7 @@ from zoneinfo import ZoneInfo
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "src"))
 
-from vigil.commits.github import load_fixture_commits  # noqa: E402
+from vigil.commits.github import fixture_candidates, load_fixture_deployments  # noqa: E402
 from vigil.commits.schemas import CommitAnalysis  # noqa: E402
 from vigil.commits.scoring import score_commits  # noqa: E402
 from vigil.config import get_settings  # noqa: E402
@@ -71,7 +71,8 @@ def _case(name: str, settings, catalog: ServiceCatalog) -> dict[str, Any]:
     alert = {**scenario["alert"], "labels": labels, "starts_at": ALERT_TIME.isoformat()}
     service = catalog.get(labels["service"])
 
-    commits = load_fixture_commits(settings, name, ALERT_TIME)
+    deployments = load_fixture_deployments(settings, name, ALERT_TIME)
+    commits = fixture_candidates(settings, name, ALERT_TIME, deployments)
     deploys = [
         {
             "service": d["service"],
@@ -89,7 +90,14 @@ def _case(name: str, settings, catalog: ServiceCatalog) -> dict[str, Any]:
         starts_at=ALERT_TIME,
     )
     top = [s for s in scores if s["score"] >= settings.commit_score_floor][: settings.commit_top_k]
-    by_sha = {c["sha"]: dict(c, committed_at=c["committed_at"].isoformat()) for c in commits}
+    by_sha = {
+        c["sha"]: dict(
+            c,
+            committed_at=c["committed_at"].isoformat(),
+            **({"deployed_at": c["deployed_at"].isoformat()} if c.get("deployed_at") else {}),
+        )
+        for c in commits
+    }
     candidates = [{"score": s["score"], "commit": by_sha[s["sha"]]} for s in top]
     return {
         "name": name,

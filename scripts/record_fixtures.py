@@ -22,11 +22,16 @@ culprit still scores rank 1 above the LLM gate floor.
     # after pushing: read it back through the real GitHub client
     GITHUB_TOKEN=<read-only PAT> uv run python scripts/record_fixtures.py \
         --repo eriklarson12/vigil-demo-shop
+
+A scenario whose fixture spans more than the lookback window (`release_train` reaches 120
+hours back to its deploy's base) can only be read with `--from-local`: the live client
+fetches the lookback window and no further.
 """
 
 import argparse
 import asyncio
 import json
+import math
 import pathlib
 import subprocess
 import sys
@@ -52,7 +57,7 @@ def _from_local(repo: pathlib.Path, anchor: datetime, lookback: int) -> list[dic
 
     Lets the whole round-trip be verified before the repo is pushed anywhere.
     """
-    since = (anchor - timedelta(hours=lookback)).isoformat()
+    since = (anchor - timedelta(hours=lookback, minutes=1)).isoformat()
     listing = subprocess.run(
         ["git", "-C", str(repo), "log", "--format=%H", f"--since={since}", f"--until={anchor.isoformat()}"],
         capture_output=True, text=True, check=True,
@@ -141,7 +146,7 @@ def _substitute(value: Any, full: dict[str, str], key: str | None = None) -> Any
     if isinstance(value, list):
         return [_substitute(v, full, key) for v in value]
     if isinstance(value, str):
-        if key in ("sha", "likely_culprit_sha", "culprit") or key == "commit_shas":
+        if key in ("sha", "base_sha", "likely_culprit_sha", "culprit", "commit_shas"):
             return full.get(value, value)
         for old, new in full.items():
             value = value.replace(old, new[:SHORT])
@@ -154,7 +159,10 @@ def _substitute(value: Any, full: dict[str, str], key: str | None = None) -> Any
 
 def _round_trip(fixtures: dict[str, dict], scenarios: dict[str, dict]) -> list[str]:
     """Re-score the rewritten fixtures. Returns a list of failures, empty when clean."""
+    from vigil.commits.candidates import select_candidates
+    from vigil.commits.github import MAX_COMMITS
     from vigil.commits.scoring import score_commits
+    from vigil.config import get_settings
     from vigil.impact.catalog import ServiceCatalog
 
     catalog = ServiceCatalog.load(ROOT / "services.yaml")
@@ -166,10 +174,19 @@ def _round_trip(fixtures: dict[str, dict], scenarios: dict[str, dict]) -> list[s
         if not culprit:
             continue
         service = scenarios[scenario]["alert"]["labels"]["service"]
-        commits = [
-            {**c, "committed_at": alert_time - timedelta(hours=c["hours_before_alert"])}
-            for c in fixture["commits"]
-        ]
+        commits = select_candidates(
+            [
+                {**c, "committed_at": alert_time - timedelta(hours=c["hours_before_alert"])}
+                for c in fixture["commits"]
+            ],
+            [
+                {**d, "finished_at": alert_time - timedelta(minutes=d["minutes_before_alert"])}
+                for d in fixture.get("deployments", [])
+            ],
+            alert_time,
+            get_settings().commit_lookback_hours,
+            MAX_COMMITS,
+        )
         deploys = [
             {
                 "service": d["service"],
@@ -203,13 +220,15 @@ def record(manifest: dict, fetch, dry_run: bool) -> int:
     fixtures: dict[str, dict] = {}
     for scenario, entry in manifest.items():
         anchor = datetime.fromisoformat(entry["anchor"])
-        fetched = fetch(anchor)
+        original = json.loads((GITHUB_DIR / f"{scenario}.json").read_text(encoding="utf-8"))
+        span = math.ceil(max(c["hours_before_alert"] for c in original["commits"]))
+        fetched = fetch(anchor, span)
         expected = set(entry["shas"].values())
         missing = expected - {c["sha"] for c in fetched}
         if missing:
             raise SystemExit(
                 f"{scenario}: {len(missing)} manifest commit(s) absent from the fetch window "
-                f"[{anchor - timedelta(hours=48)}, {anchor}] — rebuild and re-record together."
+                f"[{anchor - timedelta(hours=span)}, {anchor}] — rebuild and re-record together."
             )
         fixtures[scenario] = {
             "culprit": entry["culprit"],
@@ -225,12 +244,16 @@ def record(manifest: dict, fetch, dry_run: bool) -> int:
     # (one entry per sha, service dropped — the graph node recovers it from the catalog).
     # Deriving it here rather than carrying the old value through is what keeps a
     # re-record from silently dropping the key and zeroing f_deploy in fixture mode.
+    # A deploy with a base_sha (R19) is one deployment of its newest sha, carrying the base.
     for scenario, fixture in fixtures.items():
-        entries = [
-            {"sha": sha, "minutes_before_alert": d["minutes_before_alert"]}
-            for d in scenarios[scenario].get("deploys", [])
-            for sha in d["commit_shas"]
-        ]
+        entries = []
+        for d in scenarios[scenario].get("deploys", []):
+            if d.get("base_sha"):
+                entries.append({"sha": d["commit_shas"][0], "base_sha": d["base_sha"],
+                                "minutes_before_alert": d["minutes_before_alert"]})
+            else:
+                entries += [{"sha": sha, "minutes_before_alert": d["minutes_before_alert"]}
+                            for sha in d["commit_shas"]]
         fixtures[scenario] = {
             "culprit": fixture["culprit"],
             **({"deployments": entries} if entries else {}),
@@ -276,16 +299,18 @@ def main() -> int:
 
     manifest = json.loads(args.manifest.read_text(encoding="utf-8"))
 
+    from vigil.config import get_settings
+
+    lookback = get_settings().commit_lookback_hours
     if args.repo:
-        def fetch(anchor):
+        def fetch(anchor, span):
+            if span > lookback:
+                raise SystemExit(f"a {span}h fixture is wider than the {lookback}h live fetch;"
+                                 " record it with --from-local")
             return asyncio.run(_from_github(args.repo, anchor))
     else:
-        from vigil.config import get_settings
-
-        lookback = get_settings().commit_lookback_hours
-
-        def fetch(anchor):
-            return _from_local(args.from_local, anchor, lookback)
+        def fetch(anchor, span):
+            return _from_local(args.from_local, anchor, max(lookback, span))
 
     return record(manifest, fetch, args.dry_run)
 

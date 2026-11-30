@@ -2,7 +2,8 @@
   "model": "gemini-3.6-flash",
   "dates": [
     "2026-11-24",
-    "2026-11-25"
+    "2026-11-25",
+    "2026-11-29"
   ],
   "runs_per_scenario": 3,
   "temperature": 0.2,
@@ -10,17 +11,17 @@
   "commit_top_k": 3,
   "confidence_floor": 0.4,
   "summary": {
-    "positive_scenarios": 9,
-    "heuristic_top1_correct": 9,
-    "model_top1_correct_runs": 24,
-    "model_top1_runs": 27,
+    "positive_scenarios": 10,
+    "heuristic_top1_correct": 10,
+    "model_top1_correct_runs": 27,
+    "model_top1_runs": 30,
     "negative_scenarios": 2,
     "negative_gated": 1,
     "heuristic_false_culprits": 1,
     "model_false_culprit_runs": 3,
     "model_negative_runs": 3,
-    "scenarios_called": 10,
-    "scenarios_unanimous": 10,
+    "scenarios_called": 11,
+    "scenarios_unanimous": 11,
     "errored_runs": 0,
     "invented_verdicts": 0
   },
@@ -921,6 +922,119 @@
               }
             ],
             "likely_culprit_sha": "02c238690b53e2b3bf1568f979d9e00efcf48f95",
+            "no_culprit_reason": null
+          }
+        }
+      ]
+    },
+    "release_train": {
+      "planted_culprit": "8e3c47813804570dd1fc9e4ba7ea6dd7e1e59add",
+      "commits_in_window": 3,
+      "candidates_shown": 3,
+      "heuristic_top1": "8e3c47813804570dd1fc9e4ba7ea6dd7e1e59add",
+      "heuristic_top1_score": 0.6749,
+      "gated": false,
+      "prompt_sha256": "52dc75d6c3222e97",
+      "runs": [
+        {
+          "date": "2026-11-29",
+          "culprit": "8e3c47813804570dd1fc9e4ba7ea6dd7e1e59add",
+          "model_named": "8e3c47813804570dd1fc9e4ba7ea6dd7e1e59add",
+          "model_confidence": 0.95,
+          "invented_verdicts": 0,
+          "analysis": {
+            "verdicts": [
+              {
+                "sha": "8e3c47813804570dd1fc9e4ba7ea6dd7e1e59add",
+                "rank": 1,
+                "confidence": 0.95,
+                "rationale": "Commit 8e3c478138 reduced httpx max_connections from 100 to 2 in services/checkout/payment_client.py while sharing a single global HTTP session for payment authorizations. Under checkout load, requests queue waiting for an open connection in the tiny 2-connection pool, directly explaining the high latency (4.8s), 10s ingress timeouts (31%), and low CPU usage (20%).",
+                "suggested_action": "revert"
+              },
+              {
+                "sha": "c115850a7ebd74f9b9d14a08ec5af544a0c733be",
+                "rank": 2,
+                "confidence": 0.05,
+                "rationale": "Commit c115850a7e only adds unit tests in services/auth/tests/test_login.py and does not alter production runtime logic in the checkout service.",
+                "suggested_action": "investigate"
+              },
+              {
+                "sha": "1eb7d2cb1ee1ade95a450e407020a94d715ef9fb",
+                "rank": 3,
+                "confidence": 0.0,
+                "rationale": "Commit 1eb7d2cb1e only updates markdown documentation in docs/orders-api.md and has zero impact on application behavior.",
+                "suggested_action": "investigate"
+              }
+            ],
+            "likely_culprit_sha": "8e3c47813804570dd1fc9e4ba7ea6dd7e1e59add",
+            "no_culprit_reason": null
+          }
+        },
+        {
+          "date": "2026-11-29",
+          "culprit": "8e3c47813804570dd1fc9e4ba7ea6dd7e1e59add",
+          "model_named": "8e3c47813804570dd1fc9e4ba7ea6dd7e1e59add",
+          "model_confidence": 0.95,
+          "invented_verdicts": 0,
+          "analysis": {
+            "verdicts": [
+              {
+                "sha": "8e3c47813804570dd1fc9e4ba7ea6dd7e1e59add",
+                "rank": 1,
+                "confidence": 0.95,
+                "rationale": "In services/checkout/payment_client.py, max_connections was reduced from 100 to 2 for the process-wide httpx.AsyncClient. Restricting the connection pool to 2 concurrent HTTP requests causes incoming checkout authorization calls to queue up, leading to p99 latency spikes (4.8s) and ingress timeouts (10s) without increased CPU or memory usage.",
+                "suggested_action": "revert"
+              },
+              {
+                "sha": "c115850a7ebd74f9b9d14a08ec5af544a0c733be",
+                "rank": 2,
+                "confidence": 0.0,
+                "rationale": "This commit only modifies test code in services/auth/tests/test_login.py and has no impact on runtime execution or latency in the checkout service.",
+                "suggested_action": "investigate"
+              },
+              {
+                "sha": "1eb7d2cb1ee1ade95a450e407020a94d715ef9fb",
+                "rank": 3,
+                "confidence": 0.0,
+                "rationale": "This commit only updates documentation in docs/orders-api.md and cannot cause production runtime issues.",
+                "suggested_action": "investigate"
+              }
+            ],
+            "likely_culprit_sha": "8e3c47813804570dd1fc9e4ba7ea6dd7e1e59add",
+            "no_culprit_reason": null
+          }
+        },
+        {
+          "date": "2026-11-29",
+          "culprit": "8e3c47813804570dd1fc9e4ba7ea6dd7e1e59add",
+          "model_named": "8e3c47813804570dd1fc9e4ba7ea6dd7e1e59add",
+          "model_confidence": 0.95,
+          "invented_verdicts": 0,
+          "analysis": {
+            "verdicts": [
+              {
+                "sha": "8e3c47813804570dd1fc9e4ba7ea6dd7e1e59add",
+                "rank": 1,
+                "confidence": 0.95,
+                "rationale": "Commit 8e3c478138 modified services/checkout/payment_client.py by reusing a single global HTTP session with max_connections=2 (reduced from 100). Under production traffic on POST /api/checkout, restricting connection pool capacity to 2 causes extreme connection pool starvation where requests queue up waiting for connection slots. This explains the 4.8s p99 latency and 31% ingress timeouts (10s) while pod CPU remains low (20%) due to async/I-O blocking.",
+                "suggested_action": "revert"
+              },
+              {
+                "sha": "c115850a7ebd74f9b9d14a08ec5af544a0c733be",
+                "rank": 2,
+                "confidence": 0.0,
+                "rationale": "Commit c115850a7e only adds automated unit tests in services/auth/tests/test_login.py. It does not touch production code or the checkout service.",
+                "suggested_action": "investigate"
+              },
+              {
+                "sha": "1eb7d2cb1ee1ade95a450e407020a94d715ef9fb",
+                "rank": 3,
+                "confidence": 0.0,
+                "rationale": "Commit 1eb7d2cb1e only updates documentation in docs/orders-api.md and has no effect on service execution or latency.",
+                "suggested_action": "investigate"
+              }
+            ],
+            "likely_culprit_sha": "8e3c47813804570dd1fc9e4ba7ea6dd7e1e59add",
             "no_culprit_reason": null
           }
         }

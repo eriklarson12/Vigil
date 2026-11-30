@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { breakdown, topFeature, RELEVANCE_GATE, WEIGHTS } from './scoring'
-import type { FeatureScores } from './types'
+import { breakdown, featureLabel, topFeature, RELEVANCE_GATE, WEIGHTS } from './scoring'
+import type { FeatureScores, StoredFeatureScores } from './types'
 
 // The two vectors below come from the Python golden tests in
 // tests/unit/test_scoring.py::TestGoldenValues. If those change, this fails too —
@@ -84,5 +84,25 @@ describe('topFeature', () => {
     const zeros = Object.fromEntries(Object.keys(WEIGHTS).map((k) => [k, 0])) as FeatureScores
     expect(topFeature(zeros)).toBeNull()
     expect(topFeature(null)).toBeNull()
+  })
+})
+
+describe('featureLabel', () => {
+  it('says recency was measured from the deploy when the scorer anchored there', () => {
+    expect(featureLabel('f_time', { ...FULL_PATH_MATCH, anchor: 'deploy' })).toBe('recency (since deploy)')
+  })
+
+  it('keeps the plain label for commit-anchored and older rows', () => {
+    expect(featureLabel('f_time', { ...FULL_PATH_MATCH, anchor: 'commit' })).toBe('recency')
+    expect(featureLabel('f_time', FULL_PATH_MATCH)).toBe('recency')
+    expect(featureLabel('f_deploy', { ...FULL_PATH_MATCH, anchor: 'deploy' })).toBe('deploy window')
+  })
+
+  it('leaves the anchor out of the score', () => {
+    const stored: StoredFeatureScores = { ...FULL_PATH_MATCH, anchor: 'deploy' }
+    expect(breakdown(stored)!.gatedScore).toBeCloseTo(
+      breakdown(FULL_PATH_MATCH)!.gatedScore,
+      10,
+    )
   })
 })

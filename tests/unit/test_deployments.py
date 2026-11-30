@@ -10,8 +10,9 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from tests.conftest import ALERT_TIME, load_scenario
+from vigil.commits.candidates import deployed_shas
 from vigil.commits.github import (
-    load_fixture_commits,
+    fixture_candidates,
     load_fixture_deployments,
     parse_deployments,
 )
@@ -25,7 +26,7 @@ OTHER_SHA = "520191a2fa06d48da80b227c9b8767681437b698"
 SCENARIOS = [
     "ambiguous_latency", "auth_key_rotation", "bad_deploy", "cert_expiry", "config_typo",
     "db_migration_lock", "dependency_bump", "hotfix_regression", "memory_leak",
-    "partial_revert", "shared_db_saturation",
+    "partial_revert", "release_train", "shared_db_saturation",
 ]
 
 
@@ -96,6 +97,39 @@ def test_deployment_state_and_task_are_not_filtered():
     assert len(parse_deployments(items, ALERT_TIME, LOOKBACK)) == 1
 
 
+def test_base_is_the_next_older_deployment_even_outside_the_window():
+    """The deploy before the first one in the window bounds that one's range (R19)."""
+    items = [
+        {"sha": SHA, "updated_at": _stamp(20)},
+        {"sha": OTHER_SHA, "updated_at": _stamp(LOOKBACK * 60 + 600)},
+    ]
+    assert parse_deployments(items, ALERT_TIME, LOOKBACK) == [
+        {"sha": SHA, "finished_at": ALERT_TIME - timedelta(minutes=20), "base_sha": OTHER_SHA}
+    ]
+
+
+def test_a_redeploy_takes_the_last_different_sha_as_base():
+    items = [
+        {"sha": SHA, "updated_at": _stamp(20)},
+        {"sha": SHA, "updated_at": _stamp(300)},
+        {"sha": OTHER_SHA, "updated_at": _stamp(LOOKBACK * 60 + 600)},
+    ]
+    assert [d.get("base_sha") for d in parse_deployments(items, ALERT_TIME, LOOKBACK)] == [
+        OTHER_SHA, OTHER_SHA
+    ]
+
+
+def test_the_oldest_deployment_has_no_base():
+    out = parse_deployments([{"sha": SHA, "updated_at": _stamp(20)}], ALERT_TIME, LOOKBACK)
+    assert "base_sha" not in out[0]
+
+
+def test_fixture_deployments_carry_their_base():
+    [d] = load_fixture_deployments(get_settings(), "release_train", ALERT_TIME)
+    assert d["finished_at"] == ALERT_TIME - timedelta(minutes=12)
+    assert len(d["base_sha"]) == 40
+
+
 # --------------------------------------------------------------------------- fixture
 
 
@@ -132,7 +166,8 @@ def test_fixture_path_scores_identically_to_the_simulator_path(scenario, catalog
     settings = get_settings()
     service = load_scenario(scenario)["alert"]["labels"]["service"]
     cfg = catalog.get(service)
-    commits = load_fixture_commits(settings, scenario, ALERT_TIME)
+    deployments = load_fixture_deployments(settings, scenario, ALERT_TIME)
+    commits = fixture_candidates(settings, scenario, ALERT_TIME, deployments)
 
     planted = [
         {
@@ -143,8 +178,8 @@ def test_fixture_path_scores_identically_to_the_simulator_path(scenario, catalog
         for d in load_scenario(scenario).get("deploys", [])
     ]
     fanned = [
-        {"service": name, "commit_shas": [d["sha"]], "finished_at": d["finished_at"]}
-        for d in load_fixture_deployments(settings, scenario, ALERT_TIME)
+        {"service": name, "commit_shas": deployed_shas(commits, d), "finished_at": d["finished_at"]}
+        for d in deployments
         for name in catalog.services_for_repo(cfg["repo"])
     ]
 

@@ -1,0 +1,14 @@
+{
+  "impact_narrative": "About a third of checkout requests are timing out, putting roughly 1,200 purchase attempts per minute at risk while p99 latency sits near 4.8s.",
+  "cause_summary": "Commit 8e3c478138, written four days ago, shipped in the release deployed 12 minutes before the alert. It shares one HTTP session for payment authorizations and caps its pool at 2 connections, so checkout requests queue for a connection instead of failing fast.",
+  "runbook_citation": {
+    "slug": "checkout-service",
+    "heading_path": "Checkout Service Runbook > High error rate after a deploy",
+    "why": "Covers rolling back a checkout deploy, and the latency started with this release."
+  },
+  "next_steps": [
+    "Roll back the release deployed 12 minutes ago, or revert 8e3c478138 and redeploy.",
+    "Confirm p99 latency returns to the 450ms baseline and ingress timeouts stop.",
+    "Load-test payment_client.py's pool limits before re-landing the shared session."
+  ]
+}

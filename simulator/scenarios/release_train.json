@@ -1,0 +1,28 @@
+{
+  "scenario": "release_train",
+  "alert": {
+    "labels": {
+      "alertname": "HighLatency",
+      "service": "checkout",
+      "severity": "critical",
+      "scenario": "release_train"
+    },
+    "annotations": {
+      "summary": "checkout POST /api/checkout p99 latency above 3s for 10 minutes",
+      "description": "p99 4.8s against a 450ms baseline; 31% of requests time out at the ingress after 10s. Pod CPU at 20% and memory flat."
+    },
+    "fingerprint": "fp-release-train-001"
+  },
+  "deploys": [
+    {
+      "service": "checkout",
+      "commit_shas": [
+        "c115850a7ebd74f9b9d14a08ec5af544a0c733be",
+        "1eb7d2cb1ee1ade95a450e407020a94d715ef9fb",
+        "8e3c47813804570dd1fc9e4ba7ea6dd7e1e59add"
+      ],
+      "base_sha": "f9e1ff2d0bf9cd5ba7a2d8539939f207f0039944",
+      "minutes_before_alert": 12
+    }
+  ]
+}
