@@ -35,9 +35,8 @@ def _require_operator_token(request: Request) -> None:
 @router.post("/internal/resume")
 async def resume(request: Request) -> dict[str, Any]:
     _require_operator_token(request)
-    # The GitHub Actions cron hits this every 15 min; the request itself wakes
-    # a scaled-to-zero app (ADR-006). Runs synchronously so the tick's response
-    # reports what it recovered.
+    # The request itself wakes a scaled-to-zero app (ADR-006). Runs synchronously
+    # so the tick's response reports what it recovered.
     return await request.app.state.deps.runner.resume_tick()
 
 

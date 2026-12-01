@@ -1,6 +1,7 @@
-# The scale-to-zero safety net (ADR-006): every 15 minutes, wake the app and
-# let it reclaim stranded triage runs, generate missing postmortems, and prune
-# the database. The HTTP request itself scales the app from zero.
+# The scale-to-zero safety net (ADR-006): wake the app and let it reclaim
+# stranded triage runs, generate missing postmortems, and prune the database.
+# The HTTP request itself scales the app from zero. Disabled in production
+# (ADR-016): at */15 each tick's ~350 s of uptime exceeds the ACA free grant.
 # Required repo secrets: RESUME_TOKEN. Required repo variables: APP_URL.
 name: Resume tick
 
