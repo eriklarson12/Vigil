@@ -273,7 +273,7 @@ def build_triage_graph(deps: Deps, checkpointer: Any = None):
             )
             row = await cur.fetchone()
         if row and row[0]:
-            return {"slack_ts": row[0]}  # resumed run already posted — exactly-once
+            return {"slack_ts": row[0]}  # a resumed run that already recorded its post
         payload = build_brief(
             incident={"id": incident_id},
             alert=state["alert"],
@@ -287,7 +287,10 @@ def build_triage_graph(deps: Deps, checkpointer: Any = None):
             dashboard_url=settings.dashboard_url,
             confidence_floor=settings.confidence_floor,
         )
-        ts = await deps.slack.post_brief(incident_id, payload)
+        # A kill between Slack's accept and the UPDATE below leaves no ts: adopt that post.
+        ts = await deps.slack.prior_brief(incident_id, payload)
+        if ts is None:
+            ts = await deps.slack.post_brief(incident_id, payload)
         async with deps.pool.connection() as conn:
             await conn.execute(
                 "UPDATE incidents SET slack_message_ts = %s, severity = %s WHERE id = %s",

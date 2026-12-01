@@ -50,7 +50,8 @@ async def test_webhook_mode_records_payload(recorded, monkeypatch):
 
 
 async def test_bot_token_mode_records_payload(recorded, monkeypatch):
-    async def fake_post_api(self, payload, thread_ts=None):
+    async def fake_post_api(self, payload, thread_ts=None, metadata=None):
+        assert metadata == {"event_type": "vigil_brief", "event_payload": {"incident_id": "inc-3"}}
         return "1720000000.000100"
 
     monkeypatch.setattr(SlackSender, "_post_api", fake_post_api)
