@@ -7,6 +7,9 @@
   spend — then pending postmortems run, then prune() trims the database.
 - A brief that could not be posted (NodeFailed) keeps its alert claimed, so the
   same reclaim retries the post once the claim goes stale.
+- The brief is delivered at-least-once, deduplicated on the recorded `ts`: a resumed
+  post_slack adopts a brief Slack already holds (SlackSender.prior_brief) before
+  posting again. Webhook-only mode has no lookup and can post twice.
 """
 
 import asyncio

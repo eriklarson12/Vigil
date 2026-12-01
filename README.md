@@ -6,7 +6,7 @@
 
 [![CI](https://github.com/eriklarson12/Vigil/actions/workflows/ci.yml/badge.svg)](https://github.com/eriklarson12/Vigil/actions/workflows/ci.yml)
 [![Live dashboard](https://img.shields.io/badge/demo-live%20dashboard-4D8DFF)](https://tryvigil.vercel.app)
-[![Tests](https://img.shields.io/badge/tests-524%20passing-34D399)](#development--testing)
+[![Tests](https://img.shields.io/badge/tests-534%20passing-34D399)](#development--testing)
 [![Python](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white)](https://www.python.org/)
 [![React](https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=black)](https://react.dev/)
 
@@ -72,7 +72,7 @@ flowchart LR
     TICK[Resume tick, run by hand] -->|wakes app| API
 ```
 
-Every inbound signal is an HTTP request and every piece of state lives in Postgres. The container is killed routinely by scale-to-zero, and an in-flight incident resumes from its LangGraph checkpoint exactly once, with no duplicate LLM spend.
+Every inbound signal is an HTTP request and every piece of state lives in Postgres. The container is killed routinely by scale-to-zero, and an in-flight incident resumes from its LangGraph checkpoint with no duplicate LLM spend. The brief is delivered at least once and deduplicated on its recorded Slack `ts`. A kill after Slack accepts the brief and before Postgres records it leaves no `ts`, so with a bot token every brief carries message metadata naming its incident, and the resumed run finds and adopts that message instead of posting again. An incoming webhook has no lookup, so without a bot token that window can post the brief twice.
 
 Triage runs the three expensive lookups in parallel and joins them into a single brief call:
 
@@ -214,7 +214,7 @@ Every value is an environment variable; nothing is hardcoded. Defaults run the f
 | `SLACK_MODE` | | `mock` (default, console plus dashboard) or `webhook` |
 | `SLACK_WEBHOOK_URL` | | Incoming webhook, required when `SLACK_MODE=webhook` |
 | `SLACK_BOT_TOKEN` | | Enables `chat.postMessage` and threaded postmortems |
-| `SLACK_CHANNEL` | | Target channel for the bot token (default `#incidents`) |
+| `SLACK_CHANNEL` | | Target channel for the bot token (default `#incidents`). Set the channel id (`C...`) so a resumed run can find a brief it already posted; that lookup needs the `channels:history` scope (`groups:history` for a private channel) |
 | `SLACK_SIGNING_SECRET` | | Verifies the brief's button requests |
 | `DASHBOARD_URL` | | CORS allowlist entry and the target of the brief's Dashboard button |
 | `SERVICES_FILE` | | Service catalog path (default `services.yaml`) |
@@ -237,9 +237,9 @@ Every value is an environment variable; nothing is hardcoded. Defaults run the f
 ## Development & Testing
 
 ```bash
-# Backend: 381 unit tests, plus suites that need the database container
+# Backend: 387 unit tests, plus suites that need the database container
 uv run pytest                     # unit only, no services
-uv run pytest -m integration      # 66 tests against real Postgres, incl. the full pipeline
+uv run pytest -m integration      # 70 tests against real Postgres, incl. the full pipeline
 uv run pytest -m retrieval_live   # 6 retrieval-quality tests against recorded embeddings
 uv run ruff check .
 
