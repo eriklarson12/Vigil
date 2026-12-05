@@ -2,7 +2,7 @@
 
 # Vigil
 
-**An autonomous incident responder: production alert to Slack brief in a median of 23 seconds.**
+**An autonomous incident responder: alert to Slack brief in a median of 23 seconds, [measured](#measured-timings) on simulated alerts in the live deployment.**
 
 [![CI](https://github.com/eriklarson12/Vigil/actions/workflows/ci.yml/badge.svg)](https://github.com/eriklarson12/Vigil/actions/workflows/ci.yml)
 [![Live dashboard](https://img.shields.io/badge/demo-live%20dashboard-4D8DFF)](https://tryvigil.vercel.app)
@@ -26,20 +26,20 @@ The whole thing runs on free tiers at $0/month: Gemini free tier, Neon Postgres,
 
 ## The problem
 
-The first ten minutes of an incident go to gathering context: what changed, who owns this, where is the runbook, how bad is it. Vigil does that gathering before the brief posts (23 seconds at the median, measured below), so on-call starts at the "act" step instead of the "search" step.
+The first ten minutes of an incident go to gathering context: what changed, who owns this, where is the runbook, how bad is it. Vigil does that gathering before the brief posts (a median of 23 seconds over 15 simulated incidents, [measured](#measured-timings) in the live deployment), so on-call starts at the "act" step instead of the "search" step.
 
 ## Engineering Highlights
 
 - **Three LLM calls per incident, maximum.** Deterministic scoring ranks every commit on six features (recency, path match, risky files, diff size, message signals, deploy correlation) before the model sees anything, and re-ranking is folded into the brief call. What remains is ranking, brief, and postmortem, which keeps an alert storm inside a free tier.
 - **Suspects are what was deployed, not what was written.** When the deployment before the latest one is known, the candidates are the commits that deploy shipped, read from GitHub's compare endpoint, and recency decays from when they went live. A commit written four days ago and deployed ten minutes ago is a suspect; a fresh commit nobody has deployed is not. With no range to compare, the candidates are the last 48 hours of commits and recency decays from commit time, and every score records which anchor it used.
-- **The model never decides anything consequential.** SEV1 through SEV4 come from a rules table over the service catalog (tier, user-facing, dependency fan-out) plus a BFS blast radius. A commit matching no path and no deploy window is scaled by 0.3, and nothing below the score floor is offered as a culprit: `cert_expiry` proves the pipeline reports "no likely culprit identified" instead.
-- **The brief always posts.** Every node degrades on its own: no commits, empty retrieval, model down, budget exhausted. If all three LLM calls fail, a deterministic Block Kit brief ships from the heuristics alone, carrying severity, the culprit and its confidence, a runbook excerpt, and a "Mark resolved" button. A brief with gaps beats silence at 3am.
+- **Rules bound what the model can decide.** SEV1 through SEV4 come from a rules table over the service catalog (tier, user-facing, dependency fan-out) plus a BFS blast radius, with no model input. A commit matching no path and no deploy window is scaled by 0.3, and nothing below the score floor reaches the model or is offered as a culprit: `cert_expiry` proves the pipeline reports "no likely culprit identified" instead. Among the commits that do clear the floor, the model picks the culprit, and its confidence and suggested action decide whether the brief offers a revert. A person still has to click it.
+- **The brief always posts.** Every node degrades on its own: no commits, empty retrieval, model down, budget exhausted. If all three LLM calls fail, a deterministic Block Kit brief ships from the heuristics alone, carrying severity, the culprit and its confidence, a runbook excerpt, and a "Mark resolved" button. A brief with gaps beats silence at 3am. Slack itself can be down, so the post is tried 4 times, 2 seconds apart. If every try fails, the run stops at the post with its alert still claimed, and the next webhook or a manual resume tick retries it once the claim is 10 minutes old (`tests/integration/test_brief_retry.py`).
 - **The fix is one click away, and a human makes it.** When the culprit clears 0.65 confidence and the verdict says to undo it, the brief adds a "Propose revert PR" button. The click is the approval. Vigil builds the revert on top of the current default branch through GitHub's Git Data API, refuses merge commits and any file changed since the culprit, and opens a PR it never merges. It writes with a separate token, so the read-only one never gains write access, and a retried click resumes its own branch instead of opening a second PR.
 - **The postmortem writes itself.** Resolving an incident, in Slack or over the API, starts a second graph that reads the timeline the pipeline already recorded and posts a blameless write-up in the brief's own thread.
 - **Action items become issues, exactly once.** Each postmortem action item is filed as a labeled GitHub issue. Filing runs after the postmortem graph, so the resume tick can finish a run a killed container left behind. Each URL is stored the moment it exists, and a hidden marker in every issue body lets a retry adopt an issue whose URL never reached Postgres instead of filing it twice.
 - **Detection feeds the same pipeline as alerts.** With `ANOMALY_DETECTION=on`, each resume tick runs a z-score check over per-service rpm and error-rate series: a 3 hour baseline, and three consecutive points above 3 sigma. A hit becomes an Alertmanager-shaped `AnomalyDetected` alert that goes through the webhook's own ingest function, so dedup, grouping, triage, and the brief are unchanged. The alert's start time is the first point of the anomalous run, so the next tick over the same spike dedups instead of paging again. No model call is involved.
-- **Retrieval starts from the link the alert already carries.** When an alert's `runbook_url` names a known runbook, that runbook leads the brief without a search. The remaining slots come from vector and full-text results fused with RRF, boosted when the runbook is tagged for the failing service. On the twelve scenarios the fusion ties either arm alone, and the [ablation](#retrieval-quality) says so.
-- **Postgres is the queue.** `FOR UPDATE SKIP LOCKED` with a stale-claim reclaim after 10 minutes handles dozens of alerts a day without Kafka, Celery, or Redis. The same database holds vectors, checkpoints, and the LLM budget, so the entire system is one managed dependency.
+- **Retrieval starts from the link the alert already carries.** When an alert's `runbook_url` names a known runbook, that runbook leads the brief without a search. The remaining slots come from vector and full-text results fused with RRF, boosted when the runbook is tagged for the failing service. On the twelve scenarios the fusion ties vector search alone and beats keyword search alone by one scenario, and the [ablation](#retrieval-quality) says so.
+- **Postgres is the queue.** `FOR UPDATE SKIP LOCKED` with a stale-claim reclaim after 10 minutes is the work queue, so there is no Kafka, Celery, or Redis. The same database holds vectors, checkpoints, and the LLM budget, so the entire system is one managed dependency.
 - **Scale-to-zero survives mid-incident death.** Every graph checkpoints after each node, so a killed container loses no finished work. The next webhook's drain reclaims a triage claim older than 10 minutes and resumes it from its checkpoint. `POST /internal/resume`, the resume tick, does the rest: it resumes checkpointed graphs, generates missing postmortems, and prunes old rows to stay inside the 0.5 GB free tier. The request itself wakes the container.
 - **Twelve scenarios, entirely offline.** `vigil-sim` fires Alertmanager-format alerts with planted culprits, so the whole pipeline is demonstrable and regression-testable with no API key, no network, and no live model calls.
 
@@ -107,7 +107,7 @@ uv sync
 
 ```bash
 uv run vigil-serve                              # terminal 1: API on :8000
-uv run vigil-sim demo --scenario bad_deploy     # terminal 2: full incident in ~15s
+uv run vigil-sim demo --scenario bad_deploy     # terminal 2: one incident, alert to postmortem
 cd frontend && npm install && npm run dev       # terminal 3: dashboard on :5173
 ```
 
@@ -179,7 +179,9 @@ A read-only React view over the endpoints the API already served ([`frontend/`](
 - **Postmortem:** the generated markdown
 - **Stats:** MTTA (alert to brief) and MTTR (alert to resolved) at p50 and p90, split by severity, with an eight-week trend of median time to brief. Alongside them the numbers that keep the rest of this README honest: how often triage names a culprit rather than shrugging, which nodes degraded, and how many model calls an incident actually costs against the ceiling of three
 
-![Stats page: MTTA p50 of 23 seconds and MTTR p50 of 24 seconds over fifteen resolved incidents, a triage-quality panel reporting a culprit named in 87 percent of incidents with zero degraded runs, a model-spend panel showing 2.93 calls per incident against a ceiling of three, an eight-week median-time-to-brief bar chart, and a per-severity breakdown table.](assets/stats.png)
+![Stats page: MTTA p50 of 23 seconds and MTTR p50 of 24 seconds over fifteen resolved simulated incidents, a triage-quality panel reporting a culprit named in 87 percent of incidents with zero degraded runs, a model-spend panel showing 2.93 calls per incident against a ceiling of three, an eight-week median-time-to-brief bar chart, and a per-severity breakdown table.](assets/stats.png)
+
+The screenshot is from 2026-09-02. Its fifteen incidents are alerts `vigil-sim` fired at the live deployment between 2026-08-10 and 2026-09-02; none is a real outage. The MTTR is the simulator resolving each incident right after its brief, not a human fixing anything.
 
 Try `--scenario cert_expiry` to see the state where nothing scores above the floor and Vigil says so instead of guessing.
 
@@ -257,7 +259,7 @@ Several suites exist for failures this system could otherwise hide:
 
 - **Scoring is pinned.** Golden tests carry hand-computed feature scores. Every scenario's planted culprit must rank first, `cert_expiry` must rank nothing above the floor, and `ambiguous_latency` must leave three candidates the scorer cannot separate.
 - **Fixtures cannot drift apart quietly.** The ranking node drops verdicts naming an unknown sha, so a commit fixture and its recorded LLM response falling out of sync would report "no culprit found" rather than fail. A cross-check asserts they match, every fixture must declare its culprit or be listed as deliberately having none, and recorded responses are parsed through the real Pydantic schemas so prompt drift breaks CI.
-- **Resume is tested by killing it.** A chaos test kills the triage graph while it is parked inside the ranking call, resumes it through the stale-claim reclaim a restarted container uses, and asserts one brief posted, two model calls charged, and the end state of a run that was never interrupted.
+- **Resume is tested by killing it.** A chaos test kills the triage graph while it is parked inside the ranking call, resumes it through the stale-claim reclaim a restarted container uses, and asserts one brief posted, two model calls charged, and the end state of a run that was never interrupted. A second kills the post itself, after Slack accepts the brief and before Postgres records it, and asserts the resumed run adopts that message instead of posting again when a bot token is set (`tests/integration/test_brief_dedup.py`).
 - **Redaction is tested against the real leak.** An `httpx.HTTPStatusError` from a failed Slack post carries the webhook URL, which is itself the credential, into the degradation log line. A structlog processor at the head of the chain strips it.
 
 ## API Reference
@@ -298,6 +300,8 @@ What these numbers do and do not show:
 - `cert_expiry` has no candidate above the floor, so no call is made. `ambiguous_latency` has no culprit either, and the model names the batching commit at 0.85 every run, so its demo brief blames that commit.
 - On this evidence the model adds a written rationale per commit, not accuracy. Every scenario was written by the author of the scorer.
 
+Reproduce with `./scripts/safe-run.sh --llm-live uv run python scripts/eval_ranking.py`, adding `--fill` on the next day to finish runs the daily quota cut off. Per-run answers and rationales are in `tests/fixtures/eval/ranking.json`.
+
 ### Backtest on real reverts
 
 A revert commit is a free label: the commit it names caused a problem someone noticed. `scripts/backtest_reverts.py` turns every revert in a repo's history into a case. The anchor is the revert's commit time. The candidates are the commits in the 48 hours before it, capped at the 50 newest as production's single page is. The revert itself, and any other revert of the same commit, is removed so the revert bonus cannot hand over the answer. Reverts are read from `This reverts commit <sha>`, from GitHub's `Reverts owner/repo#N` matched to the squash-merged PR, and from Go's `This reverts CL N` matched to the Gerrit `Reviewed-on` trailer. There is no service catalog, so path match is the same for every commit, and there are no deploys.
@@ -322,7 +326,13 @@ What this shows:
 
 Caveats: the anchor is the revert time, not an alert time, which helps any recency-based method. Reverts over-represent fast, obvious breakage. There is no alert text, so the model is not evaluated. pytorch's merge bot dominates the pooled row, which is why the per-repo mean is shown beside it. The summary is in `tests/fixtures/eval/backtest.json`. Reproduce with `git clone --bare --single-branch --no-tags --shallow-since=2024-01-01 <repo url>` for each repo, then `uv run python scripts/backtest_reverts.py --repo <clone> ... --until 2026-11-25`. The script reads local git history only.
 
-Reproduce with `./scripts/safe-run.sh --llm-live uv run python scripts/eval_ranking.py`, adding `--fill` on the next day to finish runs the daily quota cut off. Per-run answers and rationales are in `tests/fixtures/eval/ranking.json`.
+### Not measured
+
+- **Real incidents.** Every alert Vigil has handled was simulated. No number here comes from an outage someone was paged for.
+- **Time saved for on-call.** The 23 second median is alert to brief. Nothing measures how long a person takes to act on a brief, or how that compares with gathering the context by hand.
+- **The model on real repositories.** The backtest has no alert text, so it scores the heuristic alone. The model is evaluated only on the twelve synthetic scenarios.
+- **Brief and postmortem quality.** Their wording is checked against schemas, not judged for accuracy or usefulness.
+- **Severity.** The rules table is pinned by tests on the synthetic catalog. It has not been compared with how a human would have rated real incidents.
 
 ## Retrieval quality
 
@@ -367,7 +377,7 @@ Live on Azure Container Apps at [`/healthz`](https://vigil-app.yellowpond-d0a0df
 
 | What | Measured | When |
 |---|---|---|
-| Incident to brief posted, p50 / p90 | 23 s / 62 s | 15 production incidents, 2026-08-10 to 2026-09-02 (the Stats page's MTTA) |
+| Incident to brief posted, p50 / p90 | 23 s / 62 s | 15 simulated incidents in production, 2026-08-10 to 2026-09-02 (the Stats page's MTTA) |
 | Cold start, first request to `/healthz` | 51 s (54 s on 2026-11-10) | 2026-11-30 |
 | Warm `/healthz` | 0.4 s | 2026-11-30 |
 | Gap between scheduled resume ticks, cron `*/15` | 20 to 77 min, median 37 | 30 runs on 2026-08-19 |
