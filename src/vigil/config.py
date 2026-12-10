@@ -18,6 +18,7 @@ class Settings(BaseSettings):
     embedding_model: str = "gemini-embedding-001"
     embedding_dims: int = 768
     embeddings_mode: str = "auto"  # auto | gemini | fake
+    llm_timeout_seconds: float = 30.0  # per Gemini request, generation and embedding alike
 
     github_mode: str = "fixture"  # live | fixture
     github_token: str = ""
@@ -48,6 +49,7 @@ class Settings(BaseSettings):
     commit_score_floor: float = 0.15
     confidence_floor: float = 0.4
     stale_claim_minutes: int = 10
+    triage_timeout_seconds: int = 240  # under ACA's 300 s cooldown, so a run ends before scale-in
     incident_grouping_minutes: int = 60
     rate_limit_per_min: int = 60  # per authenticated sender, webhook + Slack routes
     anomaly_detection: str = "off"  # on | off

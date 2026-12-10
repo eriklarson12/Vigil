@@ -45,13 +45,33 @@ async def mark_alert(pool: AsyncConnectionPool, alert_id: str, status: str) -> N
         )
 
 
+EVENT_PAYLOAD_MAX = 8192
+
+
+def cap_payload(payload: dict[str, Any]) -> str:
+    """JSON for an event row, at most EVENT_PAYLOAD_MAX characters (spec §11).
+
+    Over the cap, the largest non-scalar values go first. Scalars such as `ts` stay:
+    `prior_brief` reads the recorded ts back, and a lost one reads as a fabricated id.
+    """
+    body = json.dumps(payload)
+    if len(body) <= EVENT_PAYLOAD_MAX:
+        return body
+    kept: dict[str, Any] = {**payload, "truncated": True}
+    sizes = {k: len(json.dumps(v)) for k, v in payload.items() if isinstance(v, dict | list)}
+    for key in sorted(sizes, key=sizes.__getitem__, reverse=True):
+        del kept[key]
+        body = json.dumps(kept)
+        if len(body) <= EVENT_PAYLOAD_MAX:
+            return body
+    return json.dumps({"truncated": True, "head": body[:8000]})
+
+
 async def add_event(
     pool: AsyncConnectionPool, incident_id: str, event_type: str, payload: dict[str, Any] | None = None
 ) -> None:
     """Append to the incident timeline; payloads capped at 8KB at write time (spec §11)."""
-    body = json.dumps(payload or {})
-    if len(body) > 8192:
-        body = json.dumps({"truncated": True, "head": body[:8000]})
+    body = cap_payload(payload or {})
     async with pool.connection() as conn:
         await conn.execute(
             "INSERT INTO incident_events (incident_id, event_type, payload) VALUES (%s, %s, %s)",

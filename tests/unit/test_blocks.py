@@ -1,8 +1,19 @@
 """The brief must render under every degradation combination (spec §13.2)."""
 
 import json
+import pathlib
 
-from vigil.slack.blocks import build_brief, confidence_bar
+import pytest
+
+from vigil.graph.postmortem import render_markdown
+from vigil.llm.schemas import Postmortem
+from vigil.slack.blocks import build_brief, build_postmortem_message, confidence_bar
+
+LLM_FIXTURES = pathlib.Path(__file__).parent.parent / "fixtures" / "llm"
+INCIDENT = {
+    "title": "HighErrorRate on checkout", "severity": "SEV1", "service": "checkout",
+    "resolution_source": "api",
+}
 
 ALERT = {
     "labels": {"alertname": "HighErrorRate", "service": "checkout", "severity": "critical"},
@@ -99,3 +110,50 @@ def test_fallback_says_when_the_alert_linked_the_runbook():
 
     assert "Runbook (linked by alert)" in runbook_line("annotation")
     assert "Runbook (top match)" in runbook_line("retrieval")
+
+
+def _blocks_within_slack_limits(payload) -> None:
+    blocks = payload.get("blocks") or payload["attachments"][0]["blocks"]
+    assert len(blocks) <= 50
+    for block in blocks:
+        if block["type"] == "section":
+            assert 0 < len(block["text"]["text"]) <= 3000
+        if block["type"] == "header":
+            assert len(block["text"]["text"]) <= 150
+
+
+@pytest.mark.parametrize(
+    "fixture", sorted(p.name for p in LLM_FIXTURES.glob("postmortem.*.json"))
+)
+def test_postmortem_fixtures_fit_slack_limits(fixture):
+    pm = Postmortem.model_validate_json((LLM_FIXTURES / fixture).read_text(encoding="utf-8"))
+    markdown = render_markdown(pm, INCIDENT)
+    payload = build_postmortem_message(markdown, "i-pm")
+    _blocks_within_slack_limits(payload)
+    sections = [b["text"]["text"] for b in payload["blocks"] if b["type"] == "section"]
+    assert "\n".join(sections).replace("\n", "") == markdown.replace("\n", "")
+
+
+def test_a_long_postmortem_is_split_not_dropped():
+    pm = Postmortem.model_validate_json(
+        (LLM_FIXTURES / "postmortem.bad_deploy.json").read_text(encoding="utf-8")
+    ).model_copy(update={"root_cause": "x" * 12000})
+    payload = build_postmortem_message(render_markdown(pm, INCIDENT), "i-long")
+    _blocks_within_slack_limits(payload)
+    assert sum(b["text"]["text"].count("x") for b in payload["blocks"] if b["type"] == "section") >= 12000
+
+
+def test_an_endless_postmortem_is_capped_with_a_marker():
+    payload = build_postmortem_message("\n".join(["y" * 2999] * 60), "i-huge")
+    _blocks_within_slack_limits(payload)
+    assert payload["blocks"][-1]["text"]["text"] == "_[truncated]_"
+
+
+def test_a_long_alertname_cannot_break_the_brief_header():
+    alert = {**ALERT, "labels": {**ALERT["labels"], "alertname": "A" * 400}}
+    payload = build_brief(
+        incident={"id": "i-hdr"}, alert=alert, impact=IMPACT, commit_analysis=None,
+        commit_scores=[], runbook_chunks=[], brief_text=None, errors={},
+        repo=None, dashboard_url="http://d",
+    )
+    _blocks_within_slack_limits(payload)
