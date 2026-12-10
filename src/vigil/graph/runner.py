@@ -1,6 +1,10 @@
 """Execution under scale-to-zero (spec §13.4, ADR-006).
 
-- Inline-after-ACK: the webhook handler kicks a drain task in-process.
+- Inline-after-ACK: the webhook handler kicks a drain task in-process. A kick that
+  lands while the drain is finishing sets a flag the drain checks before it exits,
+  so no queued alert waits for the next webhook (roadmap R33).
+- One triage run is capped at TRIAGE_TIMEOUT_SECONDS. A timed-out run keeps its
+  claim and resumes from its checkpoint on reclaim (roadmap R34).
 - Claiming: SKIP LOCKED with stale-claim reclaim (ingest/queue.py).
 - Resume: /internal/resume reclaims stranded work; a graph thread with an
   existing checkpoint is RESUMED (ainvoke(None, config)) — no duplicate LLM
@@ -17,6 +21,7 @@
 
 import asyncio
 import weakref
+from collections.abc import Coroutine
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -114,6 +119,7 @@ class Runner:
         self._checkpointer = None
         self._cp_pool: AsyncConnectionPool | None = None
         self._drain_task: asyncio.Task | None = None
+        self._rekick = False
         self._bg: set[asyncio.Task] = set()
         # The drain and the resume tick claim *different* alerts, so SKIP LOCKED cannot stop
         # both running one incident's triage thread at once in a storm. The postmortem takes
@@ -148,37 +154,66 @@ class Runner:
     # -- kicks (inline-after-ACK) --------------------------------------------
 
     def kick(self) -> None:
+        self._rekick = True
         if self._drain_task is None or self._drain_task.done():
-            self._drain_task = asyncio.create_task(self._drain())
+            self._drain_task = self._spawn(self._drain(), "drain")
 
     def kick_postmortem(self, incident_id: str) -> None:
-        task = asyncio.create_task(self.run_postmortem(incident_id))
-        self._bg.add(task)
-        task.add_done_callback(self._bg.discard)
+        self._spawn(self.run_postmortem(incident_id), f"postmortem:{incident_id}")
 
     def kick_revert(self, incident_id: str, response_url: str | None) -> None:
         # Slack wants its ack within 3 s; live mode's GitHub calls can outlast that.
-        task = asyncio.create_task(propose_revert(self._deps, incident_id, response_url))
+        self._spawn(propose_revert(self._deps, incident_id, response_url), f"revert:{incident_id}")
+
+    def _spawn(self, coro: Coroutine[Any, Any, Any], name: str) -> asyncio.Task:
+        task = asyncio.create_task(coro, name=name)
         self._bg.add(task)
-        task.add_done_callback(self._bg.discard)
+        task.add_done_callback(self._task_done)
+        return task
+
+    def _task_done(self, task: asyncio.Task) -> None:
+        self._bg.discard(task)
+        if task.cancelled():
+            return
+        exc = task.exception()
+        if exc is not None:
+            log.error("background_task_failed", task=task.get_name(), error=f"{type(exc).__name__}: {exc}")
 
     # -- work ------------------------------------------------------------------
 
     async def _drain(self) -> None:
         while True:
-            row = await claim_next(self._deps.pool, self._deps.settings.stale_claim_minutes)
-            if row is None:
-                return
+            self._rekick = False
             try:
-                await self.run_triage(row)
-                await mark_alert(self._deps.pool, row["id"], "processed")
-                await self._kick_deferred_postmortem(row)
-            except NodeFailed as exc:
-                # The claim stays, so the stale-claim reclaim resumes the run at that node.
-                log.error("triage_stalled", alert_id=row["id"], error=str(exc))
-            except Exception as exc:  # noqa: BLE001
-                log.error("triage_run_failed", alert_id=row["id"], error=str(exc))
-                await mark_alert(self._deps.pool, row["id"], "failed")
+                row = await claim_next(self._deps.pool, self._deps.settings.stale_claim_minutes)
+                if row is None:
+                    # No await between this check and the return: a kick in between would be lost.
+                    if self._rekick:
+                        continue
+                    return
+                await self._claim_and_triage(row)
+            except Exception as exc:  # noqa: BLE001 - the next kick starts a fresh drain
+                log.error("drain_failed", error=f"{type(exc).__name__}: {exc}")
+                return
+
+    async def _claim_and_triage(self, row: dict[str, Any]) -> None:
+        """Triage one claimed alert and settle its claim. Shared by the drain and the tick."""
+        timeout = self._deps.settings.triage_timeout_seconds
+        try:
+            await asyncio.wait_for(self.run_triage(row), timeout)
+            await mark_alert(self._deps.pool, row["id"], "processed")
+            await self._kick_deferred_postmortem(row)
+        except NodeFailed as exc:
+            # The claim stays, so the stale-claim reclaim resumes the run at that node.
+            log.error("triage_stalled", alert_id=row["id"], error=str(exc))
+        except TimeoutError:
+            # Same as a stall: the claim stays and the checkpoint resumes the run on reclaim.
+            log.error(
+                "triage_timed_out", alert_id=row["id"], incident_id=row["incident_id"], timeout_s=timeout
+            )
+        except Exception as exc:  # noqa: BLE001
+            log.error("triage_run_failed", alert_id=row["id"], error=str(exc))
+            await mark_alert(self._deps.pool, row["id"], "failed")
 
     def _lock(self, incident_id: str) -> asyncio.Lock:
         lock = self._incident_locks.get(incident_id)
@@ -295,15 +330,7 @@ class Runner:
             if row is None:
                 break
             drained += 1
-            try:
-                await self.run_triage(row)
-                await mark_alert(self._deps.pool, row["id"], "processed")
-                await self._kick_deferred_postmortem(row)
-            except NodeFailed as exc:
-                log.error("triage_stalled", alert_id=row["id"], error=str(exc))
-            except Exception as exc:  # noqa: BLE001
-                log.error("resume_triage_failed", alert_id=row["id"], error=str(exc))
-                await mark_alert(self._deps.pool, row["id"], "failed")
+            await self._claim_and_triage(row)
 
         async with self._deps.pool.connection() as conn:
             cur = await conn.execute(

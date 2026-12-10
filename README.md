@@ -6,7 +6,7 @@
 
 [![CI](https://github.com/eriklarson12/Vigil/actions/workflows/ci.yml/badge.svg)](https://github.com/eriklarson12/Vigil/actions/workflows/ci.yml)
 [![Live dashboard](https://img.shields.io/badge/demo-live%20dashboard-4D8DFF)](https://tryvigil.vercel.app)
-[![Tests](https://img.shields.io/badge/tests-556%20passing-34D399)](#development--testing)
+[![Tests](https://img.shields.io/badge/tests-562%20passing-34D399)](#development--testing)
 [![Python](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white)](https://www.python.org/)
 [![React](https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=black)](https://react.dev/)
 
@@ -205,6 +205,7 @@ Every value is an environment variable; nothing is hardcoded. Defaults run the f
 | `EMBEDDING_MODEL` | | Embedding model (default `gemini-embedding-001`) |
 | `EMBEDDING_DIMS` | | Matryoshka truncation width, L2-normalized in code (default `768`) |
 | `EMBEDDINGS_MODE` | | `auto` (default), `gemini`, or `fake` (deterministic hash vectors) |
+| `LLM_TIMEOUT_SECONDS` | | Timeout for each Gemini request, generation and embedding (default `30`) |
 | `GITHUB_MODE` | | `fixture` (default, offline) or `live` |
 | `GITHUB_TOKEN` | | Fine-grained read-only PAT, only for `GITHUB_MODE=live` |
 | `GITHUB_DEPLOY_ENVIRONMENT` | | Deployments filtered to this environment (default `production`, empty for all) |
@@ -223,6 +224,7 @@ Every value is an environment variable; nothing is hardcoded. Defaults run the f
 | `COMMIT_LOOKBACK_HOURS` | | Window for deployments, and for commits when no deploy range resolves (default `48`) |
 | `RATE_LIMIT_PER_MIN` | | Requests per minute per sender on the webhook and Slack routes before a `429` (default `60`) |
 | `ANOMALY_DETECTION` | | `on` runs the z-score detector over `metric_points` on each resume tick (default `off`) |
+| `TRIAGE_TIMEOUT_SECONDS` | | One triage run's budget; a run past it keeps its claim and resumes from its checkpoint (default `240`) |
 
 </details>
 
@@ -239,9 +241,9 @@ Every value is an environment variable; nothing is hardcoded. Defaults run the f
 ## Development & Testing
 
 ```bash
-# Backend: 403 unit tests, plus suites that need the database container
+# Backend: 408 unit tests, plus suites that need the database container
 uv run pytest                     # unit only, no services
-uv run pytest -m integration      # 76 tests against real Postgres, incl. the full pipeline
+uv run pytest -m integration      # 77 tests against real Postgres, incl. the full pipeline
 uv run pytest -m retrieval_live   # 6 retrieval-quality tests against recorded embeddings
 uv run ruff check .
 

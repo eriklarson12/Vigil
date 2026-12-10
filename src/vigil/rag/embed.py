@@ -34,8 +34,12 @@ class Embedder(Protocol):
 class GeminiEmbedder:
     def __init__(self, settings: Settings):
         from google import genai
+        from google.genai import types
 
-        self._client = genai.Client(api_key=settings.gemini_api_key)
+        self._client = genai.Client(
+            api_key=settings.gemini_api_key,
+            http_options=types.HttpOptions(timeout=int(settings.llm_timeout_seconds * 1000)),
+        )
         self._model = settings.embedding_model
         self._dims = settings.embedding_dims
 
