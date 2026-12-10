@@ -114,11 +114,11 @@ finalized AS (
 ),
 -- triage_finalized counts only the triage graph (rank + brief). The postmortem is
 -- a separate graph on a separate trigger, so the per-incident total that the
--- 3-call ceiling actually governs is triage plus one if a postmortem was written.
+-- 3-call ceiling actually governs is triage plus one per postmortem run, failed or not.
 spend AS (
     SELECT f.triage_calls,
-           f.triage_calls + (CASE WHEN p.incident_id IS NULL THEN 0 ELSE 1 END) AS total_calls
-    FROM finalized f LEFT JOIN postmortems p ON p.incident_id = f.incident_id
+           f.triage_calls + COALESCE(i.postmortem_attempts, 0) AS total_calls
+    FROM finalized f LEFT JOIN incidents i ON i.id = f.incident_id
 ),
 weeks AS (
     SELECT generate_series(

@@ -7,6 +7,9 @@
   spend — then pending postmortems run, then prune() trims the database.
 - A brief that could not be posted (NodeFailed) keeps its alert claimed, so the
   same reclaim retries the post once the claim goes stale.
+- The postmortem waits for triage: it runs only once no alert of the incident is
+  queued or claimed, under the same per-incident lock as triage, at most
+  MAX_ATTEMPTS fresh runs per incident (roadmap R32).
 - The brief is delivered at-least-once, deduplicated on the recorded `ts`: a resumed
   post_slack adopts a brief Slack already holds (SlackSender.prior_brief) before
   posting again. Webhook-only mode has no lookup and can post twice.
@@ -25,7 +28,8 @@ from vigil.commits.rollback import propose_revert
 from vigil.graph.action_items import MAX_ATTEMPTS, PENDING_SQL, file_action_items
 from vigil.graph.deps import Deps
 from vigil.graph.nodes_util import NodeFailed
-from vigil.graph.postmortem import build_postmortem_graph
+from vigil.graph.postmortem import MAX_ATTEMPTS as PM_MAX_ATTEMPTS
+from vigil.graph.postmortem import MAX_REPOSTS, build_postmortem_graph, post_postmortem_message
 from vigil.graph.triage import build_triage_graph
 from vigil.impact.anomaly import BASELINE_WINDOW, EXCLUDE_RECENT, METRICS, detect, synthesize_alert
 from vigil.ingest.queue import claim_next, mark_alert
@@ -76,6 +80,31 @@ PRUNE_SQL = [
     "DELETE FROM metric_points WHERE ts < now() - interval '24 hours'",
 ]
 
+# Old enough that no kicked run still owns it, and triage has settled. Past the cap, an
+# incident still qualifies while some attempt ended without a recorded failure: that run
+# stalled at post_postmortem, and resuming it spends no model call.
+PENDING_POSTMORTEM_SQL = """
+SELECT i.id FROM incidents i
+WHERE i.status = 'resolved'
+  AND i.resolved_at < now() - make_interval(mins => %(stale_minutes)s)
+  AND (i.postmortem_attempts < %(max_attempts)s
+       OR i.postmortem_attempts > (SELECT count(*) FROM incident_events e
+                                   WHERE e.incident_id = i.id AND e.event_type = 'postmortem_failed'))
+  AND NOT EXISTS (SELECT 1 FROM alerts a WHERE a.incident_id = i.id
+                  AND a.processing_status IN ('queued', 'claimed'))
+"""
+
+# Written postmortems whose Slack post failed and has not succeeded since.
+UNPOSTED_POSTMORTEM_SQL = """
+SELECT p.incident_id, p.markdown FROM postmortems p JOIN incidents i ON i.id = p.incident_id
+WHERE i.status = 'postmortem_done'
+  AND NOT EXISTS (SELECT 1 FROM incident_events e
+                  WHERE e.incident_id = p.incident_id AND e.event_type = 'postmortem_posted')
+  AND (SELECT count(*) FROM incident_events e
+       WHERE e.incident_id = p.incident_id AND e.event_type = 'postmortem_post_failed')
+      BETWEEN 1 AND %(max_reposts)s
+"""
+
 
 class Runner:
     def __init__(self, deps: Deps):
@@ -87,9 +116,10 @@ class Runner:
         self._drain_task: asyncio.Task | None = None
         self._bg: set[asyncio.Task] = set()
         # The drain and the resume tick claim *different* alerts, so SKIP LOCKED cannot stop
-        # both running one incident's triage thread at once in a storm. In-process is enough
-        # at max-replicas 1 (ADR-014). A lock leaves the dict once nobody holds it.
-        self._triage_locks: weakref.WeakValueDictionary[str, asyncio.Lock] = weakref.WeakValueDictionary()
+        # both running one incident's triage thread at once in a storm. The postmortem takes
+        # the same lock against a kicked run and a tick. In-process is enough at max-replicas 1
+        # (ADR-014). A lock leaves the dict once nobody holds it.
+        self._incident_locks: weakref.WeakValueDictionary[str, asyncio.Lock] = weakref.WeakValueDictionary()
 
     async def setup(self) -> None:
         """Build the checkpointer (needs its own autocommit/dict_row pool) and graphs."""
@@ -142,6 +172,7 @@ class Runner:
             try:
                 await self.run_triage(row)
                 await mark_alert(self._deps.pool, row["id"], "processed")
+                await self._kick_deferred_postmortem(row)
             except NodeFailed as exc:
                 # The claim stays, so the stale-claim reclaim resumes the run at that node.
                 log.error("triage_stalled", alert_id=row["id"], error=str(exc))
@@ -149,12 +180,26 @@ class Runner:
                 log.error("triage_run_failed", alert_id=row["id"], error=str(exc))
                 await mark_alert(self._deps.pool, row["id"], "failed")
 
+    def _lock(self, incident_id: str) -> asyncio.Lock:
+        lock = self._incident_locks.get(incident_id)
+        if lock is None:
+            lock = self._incident_locks[incident_id] = asyncio.Lock()
+        return lock
+
+    async def _kick_deferred_postmortem(self, alert_row: dict[str, Any]) -> None:
+        """A resolve that landed mid-triage deferred its postmortem; start it now."""
+        incident_id = alert_row["incident_id"]
+        if not incident_id:
+            return
+        async with self._deps.pool.connection() as conn:
+            cur = await conn.execute("SELECT status FROM incidents WHERE id = %s", (incident_id,))
+            row = await cur.fetchone()
+        if row and row[0] == "resolved":
+            self.kick_postmortem(incident_id)
+
     async def run_triage(self, alert_row: dict[str, Any]) -> dict[str, Any]:
         incident_id = alert_row["incident_id"]
-        lock = self._triage_locks.get(incident_id)
-        if lock is None:
-            lock = self._triage_locks[incident_id] = asyncio.Lock()
-        async with lock:
+        async with self._lock(incident_id):
             return await self._run_triage_locked(alert_row, incident_id)
 
     async def _run_triage_locked(self, alert_row: dict[str, Any], incident_id: str) -> dict[str, Any]:
@@ -180,22 +225,57 @@ class Runner:
         return await self._triage.ainvoke(initial, config)
 
     async def run_postmortem(self, incident_id: str) -> None:
+        async with self._lock(incident_id):
+            if not await self._run_postmortem_locked(incident_id):
+                return
+        await self._file_issues(incident_id)
+
+    async def _run_postmortem_locked(self, incident_id: str) -> bool:
+        """Run or resume the postmortem graph. False when there is nothing to file issues for."""
         async with self._deps.pool.connection() as conn:
             cur = await conn.execute(
-                "SELECT status FROM incidents WHERE id = %s", (incident_id,)
+                """
+                SELECT i.status, i.postmortem_attempts,
+                       EXISTS (SELECT 1 FROM alerts a WHERE a.incident_id = i.id
+                               AND a.processing_status IN ('queued', 'claimed'))
+                FROM incidents i WHERE i.id = %s
+                """,
+                (incident_id,),
             )
             row = await cur.fetchone()
-        if not (row and row[0] == "postmortem_done"):
-            config = {"configurable": {"thread_id": f"pm:{incident_id}"}}
-            try:
-                snapshot = await self._postmortem.aget_state(config)
-                if snapshot and snapshot.next:
-                    await self._postmortem.ainvoke(None, config)
-                else:
-                    await self._postmortem.ainvoke({"incident_id": incident_id, "errors": {}}, config)
-            except Exception as exc:  # noqa: BLE001
-                log.error("postmortem_run_failed", incident_id=incident_id, error=str(exc))
-        await self._file_issues(incident_id)
+        if row is None:
+            return False
+        status, attempts, unsettled = row
+        if status == "postmortem_done":
+            return True
+        if status != "resolved":
+            return False
+        if unsettled:
+            # Triage would post its brief after a postmortem written from an empty record.
+            # The claim step kicks this again once the alert is processed.
+            log.info("postmortem_deferred", incident_id=incident_id)
+            return False
+        config = {"configurable": {"thread_id": f"pm:{incident_id}"}}
+        try:
+            snapshot = await self._postmortem.aget_state(config)
+            if snapshot and snapshot.next:
+                await self._postmortem.ainvoke(None, config)  # resume — no duplicate LLM spend
+                return True
+            if attempts >= PM_MAX_ATTEMPTS:
+                log.warning("postmortem_attempts_exhausted", incident_id=incident_id, attempts=attempts)
+                return False
+            async with self._deps.pool.connection() as conn:
+                await conn.execute(
+                    "UPDATE incidents SET postmortem_attempts = postmortem_attempts + 1 WHERE id = %s",
+                    (incident_id,),
+                )
+            await self._postmortem.ainvoke({"incident_id": incident_id, "errors": {}}, config)
+        except NodeFailed as exc:
+            # post_postmortem stays pending; the tick resumes it with the checkpointed markdown.
+            log.error("postmortem_stalled", incident_id=incident_id, error=str(exc))
+        except Exception as exc:  # noqa: BLE001
+            log.error("postmortem_run_failed", incident_id=incident_id, error=str(exc))
+        return True
 
     async def _file_issues(self, incident_id: str) -> None:
         try:
@@ -218,6 +298,7 @@ class Runner:
             try:
                 await self.run_triage(row)
                 await mark_alert(self._deps.pool, row["id"], "processed")
+                await self._kick_deferred_postmortem(row)
             except NodeFailed as exc:
                 log.error("triage_stalled", alert_id=row["id"], error=str(exc))
             except Exception as exc:  # noqa: BLE001
@@ -226,14 +307,13 @@ class Runner:
 
         async with self._deps.pool.connection() as conn:
             cur = await conn.execute(
-                """
-                SELECT i.id FROM incidents i
-                WHERE i.status = 'resolved'
-                """
+                PENDING_POSTMORTEM_SQL,
+                {"stale_minutes": self._deps.settings.stale_claim_minutes, "max_attempts": PM_MAX_ATTEMPTS},
             )
             pending_pm = [str(r[0]) for r in await cur.fetchall()]
         for incident_id in pending_pm:
             await self.run_postmortem(incident_id)
+        reposted = await self._resume_postmortem_posts()
 
         reverts = await self._resume_reverts()
         issues = await self._resume_issues()
@@ -242,10 +322,32 @@ class Runner:
             "anomalies_detected": anomalies,
             "alerts_drained": drained,
             "postmortems_run": len(pending_pm),
+            "postmortems_reposted": reposted,
             "reverts_resumed": reverts,
             "issues_resumed": issues,
             "rows_pruned": pruned,
         }
+
+    async def _resume_postmortem_posts(self) -> int:
+        """Re-post written postmortems whose Slack post failed (roadmap R35)."""
+        async with self._deps.pool.connection() as conn:
+            cur = await conn.execute(UNPOSTED_POSTMORTEM_SQL, {"max_reposts": MAX_REPOSTS})
+            pending = [str(r[0]) for r in await cur.fetchall()]
+        reposted = 0
+        for incident_id in pending:
+            async with self._lock(incident_id):
+                # Re-read under the lock: a concurrent tick may have posted it already.
+                async with self._deps.pool.connection() as conn:
+                    cur = await conn.execute(
+                        UNPOSTED_POSTMORTEM_SQL + " AND p.incident_id = %(id)s",
+                        {"max_reposts": MAX_REPOSTS, "id": incident_id},
+                    )
+                    row = await cur.fetchone()
+                if row is None:
+                    continue
+                if await post_postmortem_message(self._deps, incident_id, row[1]):
+                    reposted += 1
+        return reposted
 
     async def _detect_anomalies(self) -> int:
         """Queue one AnomalyDetected alert per anomalous service (R7).

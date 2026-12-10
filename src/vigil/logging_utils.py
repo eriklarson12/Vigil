@@ -52,7 +52,7 @@ def _secret_values() -> tuple[str, ...]:
     return tuple(v for v in values if isinstance(v, str) and len(v) >= MIN_SECRET_LEN)
 
 
-def _scrub(text: str) -> str:
+def scrub(text: str) -> str:
     for secret in _secret_values():
         text = text.replace(secret, MASK)
     return DSN_PASSWORD_RE.sub(rf"\g<head>{MASK}\g<tail>", text)
@@ -62,7 +62,7 @@ def _walk(value: Any, depth: int) -> Any:
     if depth > MAX_DEPTH:
         return value
     if isinstance(value, str):
-        return _scrub(value)
+        return scrub(value)
     if isinstance(value, dict):
         return {
             key: MASK if isinstance(key, str) and SECRET_KEY_RE.search(key) else _walk(val, depth + 1)

@@ -2,7 +2,13 @@
 START → gather_timeline → generate_postmortem_llm → post_postmortem → END
 
 gather_timeline is pure Postgres reads; one LLM call total. On LLM failure no
-row is written — the incident stays 'resolved' and the resume tick retries.
+row is written: the incident stays 'resolved', a `postmortem_failed` event records
+the error, and the resume tick retries up to MAX_ATTEMPTS fresh runs (roadmap R32).
+
+post_postmortem raises past its retries, so a database failure after the LLM call
+leaves the node pending in the checkpoint and a resume reuses the markdown. It
+commits the row before posting to Slack; a failed post becomes a
+`postmortem_post_failed` event that the resume tick re-posts (roadmap R35).
 """
 
 import json
@@ -15,10 +21,37 @@ from psycopg.rows import dict_row
 from vigil.graph.deps import Deps
 from vigil.graph.nodes_util import degrading
 from vigil.graph.state import PostmortemState
+from vigil.ingest.queue import add_event
 from vigil.llm.prompts import SCENARIO_LABEL, build_postmortem_prompt
 from vigil.llm.schemas import Postmortem
+from vigil.logging_utils import scrub
+from vigil.slack.blocks import build_postmortem_message
 
 log = structlog.get_logger()
+
+MAX_ATTEMPTS = 3
+MAX_REPOSTS = 3
+
+
+def event_error(detail: str) -> str:
+    # Event payloads are public through /api/incidents; a Slack error can carry the webhook URL.
+    return scrub(detail)[:300]
+
+
+async def post_postmortem_message(deps: Deps, incident_id: str, markdown: str) -> bool:
+    """Thread the postmortem under the brief. A failure is recorded, never raised."""
+    async with deps.pool.connection() as conn:
+        cur = await conn.execute("SELECT slack_message_ts FROM incidents WHERE id = %s", (incident_id,))
+        row = await cur.fetchone()
+    try:
+        payload = build_postmortem_message(markdown, incident_id)
+        await deps.slack.post_thread(incident_id, (row and row[0]) or "", payload)
+        return True
+    except Exception as exc:  # noqa: BLE001 - the resume tick re-posts from the event
+        error = event_error(f"{type(exc).__name__}: {exc}")
+        log.warning("postmortem_slack_post_failed", incident_id=incident_id, error=error)
+        await add_event(deps.pool, incident_id, "postmortem_post_failed", {"error": error})
+        return False
 
 
 def render_markdown(pm: Postmortem, incident: dict[str, Any]) -> str:
@@ -155,13 +188,17 @@ def build_postmortem_graph(deps: Deps, checkpointer: Any = None):
         incident = record["incident"]
         return {"postmortem": pm.model_dump(), "markdown": render_markdown(pm, incident)}
 
-    @degrading("post_postmortem", retries=2, backoff=1.0)
+    # raises=True: degrading here would finish the run with no row, and the next tick would
+    # pay for a second postmortem call. Failing leaves this node pending in the checkpoint.
+    @degrading("post_postmortem", retries=2, backoff=1.0, raises=True)
     async def post_postmortem(state: PostmortemState) -> dict[str, Any]:
         incident_id = state["incident_id"]
         markdown = state.get("markdown")
         if not markdown:
-            # LLM failed — leave the incident 'resolved'; the resume tick retries.
-            log.warning("postmortem_skipped_no_markdown", incident_id=incident_id)
+            errors = state.get("errors") or {}
+            error = errors.get("generate_postmortem_llm") or errors.get("gather_timeline") or "no markdown"
+            log.warning("postmortem_failed", incident_id=incident_id, error=error)
+            await add_event(deps.pool, incident_id, "postmortem_failed", {"error": event_error(error)})
             return {}
         async with deps.pool.connection() as conn:
             async with conn.transaction():
@@ -173,26 +210,13 @@ def build_postmortem_graph(deps: Deps, checkpointer: Any = None):
                     (incident_id, markdown, deps.settings.gemini_model, json.dumps(action_items)),
                 )
                 inserted = await cur.fetchone()
-
-                if inserted:  # exactly-once posting: only the inserting run posts to Slack
-                    cur = await conn.execute(
-                        "SELECT slack_message_ts FROM incidents WHERE id = %s", (incident_id,)
-                    )
-                    row = await cur.fetchone()
-                    try:
-                        from vigil.slack.blocks import build_postmortem_message
-
-                        payload = build_postmortem_message(markdown, incident_id)
-                        await deps.slack.post_thread(incident_id, (row and row[0]) or "", payload)
-                    except Exception as exc:  # noqa: BLE001
-                        # Slack failing must never block the status transition below —
-                        # the postmortem is written and correct either way.
-                        log.warning("postmortem_slack_post_failed", incident_id=incident_id, error=str(exc))
-
                 await conn.execute(
                     "UPDATE incidents SET status = 'postmortem_done' WHERE id = %s AND status = 'resolved'",
                     (incident_id,),
                 )
+        # Outside the transaction: a failed commit must not roll back a post Slack accepted.
+        if inserted:  # exactly-once posting: only the inserting run posts to Slack
+            await post_postmortem_message(deps, incident_id, markdown)
         return {}
 
     graph = StateGraph(PostmortemState)

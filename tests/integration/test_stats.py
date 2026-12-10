@@ -57,6 +57,9 @@ async def _incident(
                 " VALUES (%s, '# Postmortem', 'fake')",
                 (incident_id,),
             )
+            await conn.execute(
+                "UPDATE incidents SET postmortem_attempts = 1 WHERE id = %s", (incident_id,)
+            )
     return incident_id
 
 
@@ -213,6 +216,19 @@ async def test_llm_spend_counts_the_postmortem_call(client):
 async def test_a_ceiling_breach_is_reported(client):
     c, deps = client
     await _incident(deps.pool, finalized=_final(llm_calls=3), postmortem=True)
+    stats = await _stats(c)
+
+    assert stats["llm"]["total_max"] == 4
+    assert stats["llm"]["over_ceiling"] == 1
+
+
+async def test_failed_postmortem_runs_count_toward_the_ceiling(client):
+    c, deps = client
+    incident_id = await _incident(deps.pool, finalized=_final(llm_calls=2))
+    async with deps.pool.connection() as conn:
+        await conn.execute(
+            "UPDATE incidents SET postmortem_attempts = 2 WHERE id = %s", (incident_id,)
+        )
     stats = await _stats(c)
 
     assert stats["llm"]["total_max"] == 4

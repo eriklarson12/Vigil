@@ -6,7 +6,7 @@
 
 [![CI](https://github.com/eriklarson12/Vigil/actions/workflows/ci.yml/badge.svg)](https://github.com/eriklarson12/Vigil/actions/workflows/ci.yml)
 [![Live dashboard](https://img.shields.io/badge/demo-live%20dashboard-4D8DFF)](https://tryvigil.vercel.app)
-[![Tests](https://img.shields.io/badge/tests-534%20passing-34D399)](#development--testing)
+[![Tests](https://img.shields.io/badge/tests-556%20passing-34D399)](#development--testing)
 [![Python](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white)](https://www.python.org/)
 [![React](https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=black)](https://react.dev/)
 
@@ -35,7 +35,7 @@ The first ten minutes of an incident go to gathering context: what changed, who 
 - **Rules bound what the model can decide.** SEV1 through SEV4 come from a rules table over the service catalog (tier, user-facing, dependency fan-out) plus a BFS blast radius, with no model input. A commit matching no path and no deploy window is scaled by 0.3, and nothing below the score floor reaches the model or is offered as a culprit: `cert_expiry` proves the pipeline reports "no likely culprit identified" instead. Among the commits that do clear the floor, the model picks the culprit, and its confidence and suggested action decide whether the brief offers a revert. A person still has to click it.
 - **The brief always posts.** Every node degrades on its own: no commits, empty retrieval, model down, budget exhausted. If all three LLM calls fail, a deterministic Block Kit brief ships from the heuristics alone, carrying severity, the culprit and its confidence, a runbook excerpt, and a "Mark resolved" button. A brief with gaps beats silence at 3am. Slack itself can be down, so the post is tried 4 times, 2 seconds apart. If every try fails, the run stops at the post with its alert still claimed, and the next webhook or a manual resume tick retries it once the claim is 10 minutes old (`tests/integration/test_brief_retry.py`).
 - **The fix is one click away, and a human makes it.** When the culprit clears 0.65 confidence and the verdict says to undo it, the brief adds a "Propose revert PR" button. The click is the approval. Vigil builds the revert on top of the current default branch through GitHub's Git Data API, refuses merge commits and any file changed since the culprit, and opens a PR it never merges. It writes with a separate token, so the read-only one never gains write access, and a retried click resumes its own branch instead of opening a second PR.
-- **The postmortem writes itself.** Resolving an incident, in Slack or over the API, starts a second graph that reads the timeline the pipeline already recorded and posts a blameless write-up in the brief's own thread.
+- **The postmortem writes itself.** Resolving an incident, in Slack or over the API, starts a second graph that reads the timeline the pipeline already recorded and posts a blameless write-up in the brief's own thread. A resolve that lands mid-triage waits for the brief. A failed model call is retried by the resume tick, three runs at most.
 - **Action items become issues, exactly once.** Each postmortem action item is filed as a labeled GitHub issue. Filing runs after the postmortem graph, so the resume tick can finish a run a killed container left behind. Each URL is stored the moment it exists, and a hidden marker in every issue body lets a retry adopt an issue whose URL never reached Postgres instead of filing it twice.
 - **Detection feeds the same pipeline as alerts.** With `ANOMALY_DETECTION=on`, each resume tick runs a z-score check over per-service rpm and error-rate series: a 3 hour baseline, and three consecutive points above 3 sigma. A hit becomes an Alertmanager-shaped `AnomalyDetected` alert that goes through the webhook's own ingest function, so dedup, grouping, triage, and the brief are unchanged. The alert's start time is the first point of the anomalous run, so the next tick over the same spike dedups instead of paging again. No model call is involved.
 - **Retrieval starts from the link the alert already carries.** When an alert's `runbook_url` names a known runbook, that runbook leads the brief without a search. The remaining slots come from vector and full-text results fused with RRF, boosted when the runbook is tagged for the failing service. On the twelve scenarios the fusion ties vector search alone and beats keyword search alone by one scenario, and the [ablation](#retrieval-quality) says so.
@@ -239,9 +239,9 @@ Every value is an environment variable; nothing is hardcoded. Defaults run the f
 ## Development & Testing
 
 ```bash
-# Backend: 387 unit tests, plus suites that need the database container
+# Backend: 403 unit tests, plus suites that need the database container
 uv run pytest                     # unit only, no services
-uv run pytest -m integration      # 70 tests against real Postgres, incl. the full pipeline
+uv run pytest -m integration      # 76 tests against real Postgres, incl. the full pipeline
 uv run pytest -m retrieval_live   # 6 retrieval-quality tests against recorded embeddings
 uv run ruff check .
 

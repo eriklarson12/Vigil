@@ -37,6 +37,8 @@ METADATA_ERRORS = {
     "metadata_too_large",
     "metadata_must_be_sent_from_app",
 }
+# Slack rejects the payload for its blocks alone. Nothing MUST wedge a post, so it re-posts as text.
+BLOCK_ERRORS = {"invalid_blocks", "invalid_attachments"}
 LOOKUP_PAGES = 5
 # Slack's clock and Postgres's clock disagree a little.
 CLOCK_SKEW_S = 60
@@ -90,6 +92,10 @@ class SlackSender:
         log.info("slack_brief_adopted", incident_id=incident_id, ts=ts)
         return ts
 
+    def _text_only(self, incident_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        link = f"{self._settings.dashboard_url}/incidents/{incident_id}"
+        return {"text": f"{payload.get('text', '')}\n{link}"}
+
     def _fabricated_ts(self, incident_id: str) -> str:
         if self._settings.slack_mode == "mock":
             return f"mock-{incident_id}"
@@ -104,12 +110,14 @@ class SlackSender:
             return f"mock-{incident_id}"
         if self._settings.slack_bot_token:
             metadata = {"event_type": BRIEF_EVENT_TYPE, "event_payload": {"incident_id": incident_id}}
-            ts = await self._post_api(payload, metadata=metadata)
+            ts = await self._post_api(
+                payload, metadata=metadata, fallback=self._text_only(incident_id, payload)
+            )
             await add_event(
                 self._pool, incident_id, "brief_posted", {"ts": ts, "slack_payload": payload}
             )
             return ts
-        await self._post_webhook(payload)
+        await self._post_webhook(payload, fallback=self._text_only(incident_id, payload))
         await add_event(
             self._pool, incident_id, "brief_posted", {"via": "webhook", "slack_payload": payload}
         )
@@ -121,10 +129,11 @@ class SlackSender:
             await add_event(self._pool, incident_id, "postmortem_posted", {"slack_payload": payload})
             log.info("slack_mock_thread", incident_id=incident_id)
             return
+        fallback = self._text_only(incident_id, payload)
         if self._settings.slack_bot_token and not thread_ts.startswith(("mock-", "webhook-")):
-            await self._post_api(payload, thread_ts=thread_ts)
+            await self._post_api(payload, thread_ts=thread_ts, fallback=fallback)
         else:
-            await self._post_webhook(payload)  # no threading without a bot token
+            await self._post_webhook(payload, fallback=fallback)  # no threading without a bot token
         await add_event(self._pool, incident_id, "postmortem_posted", {"slack_payload": payload})
 
     async def post_response(
@@ -141,9 +150,12 @@ class SlackSender:
                 resp.raise_for_status()
         await add_event(self._pool, incident_id, "slack_response_posted", {"slack_payload": payload})
 
-    async def _post_webhook(self, payload: dict[str, Any]) -> None:
+    async def _post_webhook(self, payload: dict[str, Any], fallback: dict[str, Any] | None = None) -> None:
         async with self._client() as client:
             resp = await client.post(self._settings.slack_webhook_url, json=payload)
+            if fallback and resp.status_code == 400 and resp.text.strip() in BLOCK_ERRORS:
+                log.warning("slack_blocks_rejected", error=resp.text.strip())
+                resp = await client.post(self._settings.slack_webhook_url, json=fallback)
             resp.raise_for_status()
 
     async def _post_api(
@@ -151,6 +163,7 @@ class SlackSender:
         payload: dict[str, Any],
         thread_ts: str | None = None,
         metadata: dict[str, Any] | None = None,
+        fallback: dict[str, Any] | None = None,
     ) -> str:
         body = {"channel": self._settings.slack_channel, **payload}
         if thread_ts:
@@ -160,7 +173,10 @@ class SlackSender:
         data = await self._call("chat.postMessage", body)
         if metadata and data.get("error") in METADATA_ERRORS:
             log.warning("slack_metadata_rejected", error=data.get("error"))
-            return await self._post_api(payload, thread_ts=thread_ts)
+            return await self._post_api(payload, thread_ts=thread_ts, fallback=fallback)
+        if fallback and data.get("error") in BLOCK_ERRORS:
+            log.warning("slack_blocks_rejected", error=data.get("error"))
+            return await self._post_api(fallback, thread_ts=thread_ts, metadata=metadata)
         if not data.get("ok"):
             raise RuntimeError(f"slack api error: {data.get('error')}")
         return data["ts"]
