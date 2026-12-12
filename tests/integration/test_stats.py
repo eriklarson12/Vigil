@@ -7,10 +7,15 @@ assertions are only possible when the test owns the clock.
 Needs Postgres:  docker compose up -d db && uv run pytest -m integration
 """
 
+import asyncio
 import json
+import pathlib
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 import pytest
+
+from vigil.llm.errors import LLMUnavailable
 
 pytestmark = pytest.mark.integration
 
@@ -233,6 +238,55 @@ async def test_failed_postmortem_runs_count_toward_the_ceiling(client):
 
     assert stats["llm"]["total_max"] == 4
     assert stats["llm"]["over_ceiling"] == 1
+
+
+class _RankingDown:
+    def __init__(self, inner: Any):
+        self._inner = inner
+        self.calls: list[str] = []
+
+    async def generate_structured(
+        self, system: str, user: str, schema: Any, call_type: str, fixture_key: str | None = None
+    ) -> Any:
+        self.calls.append(call_type)
+        if call_type == "commit_ranking":
+            raise LLMUnavailable("primary and fallback down")
+        return await self._inner.generate_structured(
+            system, user, schema, call_type, fixture_key=fixture_key
+        )
+
+
+async def test_a_failed_ranking_call_still_counts(client):
+    c, deps = client
+    llm = _RankingDown(deps.llm)
+    deps.llm = llm
+    scenario = json.loads(
+        (pathlib.Path(__file__).parents[2] / "simulator" / "scenarios" / "bad_deploy.json").read_text()
+    )
+    alert = scenario["alert"]
+    resp = await c.post(
+        "/webhooks/alertmanager",
+        json={
+            "version": "4",
+            "status": "firing",
+            "alerts": [{
+                "status": "firing",
+                "labels": alert["labels"],
+                "annotations": alert["annotations"],
+                "startsAt": datetime.now(UTC).isoformat(),
+                "endsAt": "0001-01-01T00:00:00Z",
+                "fingerprint": "stats-ranking-down",
+            }],
+        },
+        headers={"Authorization": "Bearer dev-token"},
+    )
+    assert resp.json()["queued"] == 1
+    await asyncio.wait_for(asyncio.gather(*list(deps.runner._bg)), timeout=60)
+
+    assert llm.calls.count("commit_ranking") == 1
+    stats = await _stats(c)
+    assert stats["triage"]["degraded_nodes"] == [{"node": "rank_commits_llm", "count": 1}]
+    assert stats["llm"]["triage_mean"] == 2.0
 
 
 async def test_only_the_latest_finalize_counts(client):

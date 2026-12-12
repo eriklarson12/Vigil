@@ -22,6 +22,7 @@ from vigil.graph.deps import Deps
 from vigil.graph.nodes_util import degrading
 from vigil.graph.state import PostmortemState
 from vigil.ingest.queue import add_event
+from vigil.llm.errors import LLMUnavailable
 from vigil.llm.prompts import SCENARIO_LABEL, build_postmortem_prompt
 from vigil.llm.schemas import Postmortem
 from vigil.logging_utils import scrub
@@ -182,9 +183,13 @@ def build_postmortem_graph(deps: Deps, checkpointer: Any = None):
         if not record:
             raise RuntimeError("gather_timeline produced no record")
         system, user = build_postmortem_prompt(record)
-        pm = await deps.llm.generate_structured(
-            system, user, Postmortem, "postmortem", fixture_key=state.get("fixture_key")
-        )
+        try:
+            pm = await deps.llm.generate_structured(
+                system, user, Postmortem, "postmortem", fixture_key=state.get("fixture_key")
+            )
+        except LLMUnavailable as exc:
+            # The client already ran its model ladder; a node retry would pay for it twice.
+            return {"errors": {"generate_postmortem_llm": f"{type(exc).__name__}: {exc}"[:300]}}
         incident = record["incident"]
         return {"postmortem": pm.model_dump(), "markdown": render_markdown(pm, incident)}
 

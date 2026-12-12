@@ -17,7 +17,7 @@ import psycopg
 import pytest
 
 from vigil.graph import nodes_util
-from vigil.llm.client import LLMUnavailable
+from vigil.llm.errors import LLMUnavailable
 
 pytestmark = pytest.mark.integration
 
@@ -187,8 +187,7 @@ async def test_a_failing_model_is_retried_three_times_then_left(client, no_backo
     for _ in range(4):
         await runner.resume_tick()
 
-    # Two calls per run: generate_postmortem_llm still retries LLMUnavailable (R36 removes that).
-    assert llm.calls.count("postmortem") == 6
+    assert llm.calls.count("postmortem") == 3
     assert await _scalar(
         deps, "SELECT postmortem_attempts FROM incidents WHERE id = %s", incident_id
     ) == 3
