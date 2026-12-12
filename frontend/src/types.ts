@@ -4,22 +4,26 @@
 export type Severity = 'SEV1' | 'SEV2' | 'SEV3' | 'SEV4'
 export type IncidentStatus = 'open' | 'resolved' | 'postmortem_done'
 
-/** Row shape of GET /api/incidents. */
-export interface IncidentSummary {
+export type RevertPrState = 'requested' | 'proposed' | 'failed'
+
+/** dashboard.py INCIDENT_COLUMNS: both incident routes serve exactly these. */
+export interface Incident {
   id: string
   service: string
   title: string
   severity: Severity | null
   status: IncidentStatus
   slack_message_ts: string | null
+  resolution_source: string | null
   created_at: string
   resolved_at: string | null
-  has_postmortem: boolean
+  revert_pr_url: string | null
+  revert_pr_state: RevertPrState | null
 }
 
-/** `SELECT *` from incidents, so it carries resolution_source too. */
-export interface Incident extends Omit<IncidentSummary, 'has_postmortem'> {
-  resolution_source: string | null
+/** Row shape of GET /api/incidents. */
+export interface IncidentSummary extends Incident {
+  has_postmortem: boolean
 }
 
 export interface IncidentEvent {

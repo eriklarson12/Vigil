@@ -1,5 +1,6 @@
 """Read-only REST API for the dashboard (and vigil-sim demo polling)."""
 
+import uuid
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request
@@ -10,6 +11,27 @@ from vigil.llm.budget import QUOTA_DAY
 
 router = APIRouter(prefix="/api")
 
+# The API is public. Name every column, so a new one stays private until it is added
+# here, to frontend/src/types.ts and to the fixtures (tests/integration/test_api_contract.py).
+INCIDENT_COLUMNS = (
+    "id", "service", "title", "severity", "status", "slack_message_ts", "resolution_source",
+    "created_at", "resolved_at", "revert_pr_url", "revert_pr_state",
+)
+# Event payload keys never served, at any depth. response_url posts into the channel.
+PRIVATE_PAYLOAD_KEYS = frozenset({"response_url"})
+
+
+def _columns(alias: str = "") -> str:
+    return ", ".join(f"{alias}{c}" for c in INCIDENT_COLUMNS)
+
+
+def _public(value: Any) -> Any:
+    if isinstance(value, dict):
+        return {k: _public(v) for k, v in value.items() if k not in PRIVATE_PAYLOAD_KEYS}
+    if isinstance(value, list):
+        return [_public(v) for v in value]
+    return value
+
 
 @router.get("/incidents")
 async def list_incidents(request: Request) -> list[dict[str, Any]]:
@@ -17,9 +39,8 @@ async def list_incidents(request: Request) -> list[dict[str, Any]]:
     async with pool.connection() as conn:
         async with conn.cursor(row_factory=dict_row) as cur:
             await cur.execute(
-                """
-                SELECT i.id, i.service, i.title, i.severity, i.status, i.slack_message_ts,
-                       i.created_at, i.resolved_at, (p.id IS NOT NULL) AS has_postmortem
+                f"""
+                SELECT {_columns("i.")}, (p.id IS NOT NULL) AS has_postmortem
                 FROM incidents i LEFT JOIN postmortems p ON p.incident_id = i.id
                 ORDER BY i.created_at DESC LIMIT 100
                 """
@@ -29,11 +50,11 @@ async def list_incidents(request: Request) -> list[dict[str, Any]]:
 
 
 @router.get("/incidents/{incident_id}")
-async def get_incident(incident_id: str, request: Request) -> dict[str, Any]:
+async def get_incident(incident_id: uuid.UUID, request: Request) -> dict[str, Any]:
     pool = request.app.state.deps.pool
     async with pool.connection() as conn:
         async with conn.cursor(row_factory=dict_row) as cur:
-            await cur.execute("SELECT * FROM incidents WHERE id = %s", (incident_id,))
+            await cur.execute(f"SELECT {_columns()} FROM incidents WHERE id = %s", (incident_id,))
             incident = await cur.fetchone()
             if not incident:
                 raise HTTPException(status_code=404, detail="incident not found")
@@ -57,7 +78,7 @@ async def get_incident(incident_id: str, request: Request) -> dict[str, Any]:
             postmortem = await cur.fetchone()
     return {
         "incident": _jsonable(incident),
-        "events": [_jsonable(e) for e in events],
+        "events": [_jsonable({**e, "payload": _public(e["payload"])}) for e in events],
         "commit_candidates": [_jsonable(c) for c in candidates],
         "postmortem": _jsonable(postmortem) if postmortem else None,
     }

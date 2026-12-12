@@ -52,6 +52,7 @@ container app to its own origin.
   `brief_posted` incident event. Slack `mrkdwn` is parsed by `parseMrkdwn` in
   `src/format.ts`, not by a markdown renderer.
 - `src/__fixtures__/` holds API responses captured from a real `vigil-sim demo`
-  run (`bad_deploy` and `cert_expiry`). `src/render.test.tsx` server-renders the
-  panels against them, which is what catches "the API changed shape" without a
-  browser. Refresh them with `curl` when the API's output changes.
+  run (`bad_deploy`, `cert_expiry`, `ambiguous_latency`, and the incident list).
+  `src/render.test.tsx` server-renders the panels against them, and the backend's
+  `tests/integration/test_api_contract.py` fails when the API's keys drift from
+  them. Refresh them with `curl` when the API's output changes.

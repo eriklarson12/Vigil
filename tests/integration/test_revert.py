@@ -133,6 +133,22 @@ async def test_click_proposes_mock_revert_once(client):
     assert types.count("revert_pr_requested") == 1
 
 
+async def test_the_api_never_serves_the_click_response_url(client):
+    c, deps = client
+    incident_id = await _fire(c, deps, "bad_deploy")
+    await _click(c, incident_id)
+
+    async def proposed():
+        return (await _state(deps, incident_id))[0] == "proposed"
+
+    await _wait(proposed)
+    requested = next(p for t, p in await _events(deps, incident_id) if t == "revert_pr_requested")
+    assert requested == {"via_slack": True}
+    resp = await c.get(f"/api/incidents/{incident_id}")
+    assert resp.status_code == 200
+    assert "hooks.slack.com" not in resp.text
+
+
 async def test_click_refused_when_gate_fails(client):
     """The click re-reads the verdict from Postgres; the brief's button is not a pass."""
     c, deps = client

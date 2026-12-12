@@ -65,6 +65,10 @@ async def slack_interactions(request: Request) -> dict[str, str]:
     for action in payload.get("actions", []):
         if action.get("action_id") == "resolve_incident":
             incident_id = action.get("value")
+            try:
+                uuid.UUID(str(incident_id))
+            except ValueError:
+                return {"text": "No action taken."}
             resolved = await resolve_incident(request.app, incident_id, "slack_button")
             log.info("slack_resolve_click", incident_id=incident_id, resolved=resolved)
             return {"text": "Resolving — postmortem incoming." if resolved else "Already resolved."}
@@ -88,7 +92,9 @@ async def _propose_revert_click(
         return {"text": "This incident's culprit does not qualify for a revert PR."}
     if not await claim_revert(deps.pool, incident_id):
         return {"text": "A revert PR is already requested or proposed."}
-    await add_event(deps.pool, incident_id, "revert_pr_requested", {"response_url": response_url})
+    # Never store response_url: event payloads are public through /api/incidents, and the
+    # URL lets its holder post into the channel as the app for 30 minutes.
+    await add_event(deps.pool, incident_id, "revert_pr_requested", {"via_slack": bool(response_url)})
     deps.runner.kick_revert(incident_id, response_url)
     log.info("slack_revert_click", incident_id=incident_id)
     return {"text": "Proposing a revert PR."}

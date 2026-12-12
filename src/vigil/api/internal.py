@@ -41,20 +41,19 @@ async def resume(request: Request) -> dict[str, Any]:
 
 
 @router.post("/api/incidents/{incident_id}/resolve")
-async def resolve_via_api(incident_id: str, request: Request) -> dict[str, Any]:
+async def resolve_via_api(incident_id: uuid.UUID, request: Request) -> dict[str, Any]:
     # Resolving kicks the postmortem graph: one Gemini call plus a Slack post.
     # Unauthenticated, that let anyone spend the budget and write to the channel.
     _require_operator_token(request)
-    resolved = await resolve_incident(request.app, incident_id, "api")
+    resolved = await resolve_incident(request.app, str(incident_id), "api")
     return {"resolved": resolved}
 
 
 @router.delete("/api/incidents/{incident_id}")
 async def delete_via_api(incident_id: uuid.UUID, request: Request) -> dict[str, Any]:
     # Irreversible, and it removes checkpoint rows that prune() could never reach
-    # once the incident row is gone. Same gate as resolve. Typing the path param
-    # as UUID is deliberate: GET /api/incidents/{id} takes a str and 500s on a
-    # malformed one.
+    # once the incident row is gone. Same gate as resolve. The UUID path param turns
+    # a malformed id into a 422 instead of a database error.
     _require_operator_token(request)
     try:
         counts = await delete_incident(request.app.state.deps.pool, str(incident_id))
