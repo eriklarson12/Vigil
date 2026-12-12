@@ -1,9 +1,10 @@
 /**
  * Render smoke test against payloads captured from a live `vigil-sim demo` run
- * (src/__fixtures__/). It proves the panels survive real data — including both
- * no-culprit shapes: cert_expiry (nothing above the score floor) and
- * ambiguous_latency (ranked candidates, all under the confidence floor) — without
- * needing a browser.
+ * (src/__fixtures__/). It proves the panels survive real data, including
+ * cert_expiry (nothing above the score floor, no culprit) and ambiguous_latency
+ * (no planted culprit, but the recorded model names one above the confidence
+ * floor), without needing a browser. tests/integration/test_api_contract.py fails
+ * when the API's keys drift from these fixtures.
  *
  * Refresh the fixtures with:
  *   curl -s localhost:8000/api/incidents/<id> | python -m json.tool > src/__fixtures__/<name>.json
@@ -34,8 +35,8 @@ const scenarios: Record<string, IncidentDetail> = {
   ambiguous_latency: ambiguousLatency as unknown as IncidentDetail,
 }
 
-// Scenarios where triage deliberately named no culprit.
-const NO_CULPRIT = new Set(['cert_expiry', 'ambiguous_latency'])
+// Scenarios where triage named no culprit.
+const NO_CULPRIT = new Set(['cert_expiry'])
 
 function culpritOf(d: IncidentDetail): string | null {
   const tf = d.events.find((e) => e.event_type === 'triage_finalized')
@@ -66,10 +67,7 @@ describe.each(Object.entries(scenarios))('%s', (name, detail) => {
       expect(html).toContain('likely culprit')
     }
     if (name === 'cert_expiry') expect(html).toContain('gated')
-    if (name === 'ambiguous_latency') {
-      // The candidates still carry their LLM ranks; only the culprit is withheld.
-      expect(html).toContain('LLM rank 1, confidence 35%')
-    }
+    if (name === 'ambiguous_latency') expect(html).toContain('LLM rank 1, confidence 85%')
   })
 
   it('renders the Slack brief from the stored Block Kit payload', () => {
@@ -105,6 +103,17 @@ describe.each(Object.entries(scenarios))('%s', (name, detail) => {
       const b = breakdown(c.feature_scores)!
       expect(b.gatedScore).toBeCloseTo(c.heuristic_score!, 3)
     }
+  })
+})
+
+describe('a culprit withheld under the confidence floor', () => {
+  it('keeps the LLM ranks on the candidates', () => {
+    const detail = scenarios.ambiguous_latency
+    const html = render(
+      <CommitCandidates candidates={detail.commit_candidates} culpritSha={null} triageFinalized />,
+    )
+    expect(html).toContain('No likely culprit identified')
+    expect(html).toContain('LLM rank 1, confidence 85%')
   })
 })
 

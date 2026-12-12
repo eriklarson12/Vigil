@@ -24,7 +24,7 @@ from vigil.graph.nodes_util import degrading
 from vigil.graph.state import TriageState
 from vigil.impact.severity import classify
 from vigil.ingest.queue import add_event
-from vigil.llm.client import LLMUnavailable
+from vigil.llm.errors import LLMUnavailable
 from vigil.llm.prompts import (
     SCENARIO_LABEL,
     SHORT_SHA,
@@ -221,9 +221,14 @@ def build_triage_graph(deps: Deps, checkpointer: Any = None):
             }
         candidates = [{"score": s["score"], "commit": by_sha[s["sha"]]} for s in top]
         system, user = build_commit_ranking_prompt(state["alert"], state.get("service"), candidates)
-        analysis = await deps.llm.generate_structured(
-            system, user, CommitAnalysis, "commit_ranking", fixture_key=_fixture_key(state)
-        )
+        try:
+            analysis = await deps.llm.generate_structured(
+                system, user, CommitAnalysis, "commit_ranking", fixture_key=_fixture_key(state)
+            )
+        except LLMUnavailable as exc:
+            # The client already ran its model ladder; a node retry would pay for it twice.
+            detail = f"{type(exc).__name__}: {exc}"[:300]
+            return {"errors": {"rank_commits_llm": detail}, "llm_calls_used": 1}
 
         result = apply_sha_guards(analysis, top, settings.confidence_floor)
         return {"commit_analysis": result.model_dump(), "llm_calls_used": 1}
@@ -259,8 +264,13 @@ def build_triage_graph(deps: Deps, checkpointer: Any = None):
             )
             return {"brief_text": brief.model_dump(), "llm_calls_used": 1}
         except LLMUnavailable as exc:
-            # Deterministic fallback brief takes over in post_slack (ADR-007).
-            return {"brief_text": None, "errors": {"compose_brief": str(exc)[:300]}}
+            # Deterministic fallback brief takes over in post_slack (ADR-007). The call
+            # still counts: consume_call spent the quota before the model failed.
+            return {
+                "brief_text": None,
+                "errors": {"compose_brief": str(exc)[:300]},
+                "llm_calls_used": 1,
+            }
 
     # raises=True: degrading here would finish the run with no brief, and a finished
     # run is never resumed. Failing instead leaves post_slack pending for the next claim.

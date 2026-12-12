@@ -22,16 +22,15 @@ from pydantic import BaseModel
 
 from vigil.config import Settings
 from vigil.llm.budget import consume_call
+from vigil.llm.errors import LLMUnavailable
+
+__all__ = ["FakeLLMClient", "GeminiClient", "LLMClient", "LLMUnavailable", "get_llm_client"]
 
 log = structlog.get_logger()
 
 T = TypeVar("T", bound=BaseModel)
 
 RETRY_BACKOFF_SECONDS = 10.0
-
-
-class LLMUnavailable(Exception):
-    """All models/retries failed — callers degrade to deterministic output."""
 
 
 class LLMClient(Protocol):
