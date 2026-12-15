@@ -37,17 +37,36 @@ def _parse_ts(value: str | None) -> datetime | None:
     return datetime.fromisoformat(value.replace("Z", "+00:00"))
 
 
+def alert_problem(alert: Any) -> str | None:
+    """Why this alert cannot be ingested, or None when it can."""
+    if not isinstance(alert, dict) or not isinstance(alert.get("labels", {}), dict):
+        return "alert is not an object with a labels object"
+    if not alert.get("labels", {}).get("alertname"):
+        return "missing alertname"
+    try:
+        if not _parse_ts(alert.get("startsAt")):
+            return "missing startsAt"
+    except (TypeError, ValueError):
+        return "unparseable startsAt"
+    try:
+        _parse_ts(alert.get("endsAt"))
+    except (TypeError, ValueError):
+        return "unparseable endsAt"
+    return None
+
+
 async def ingest_alert(pool: AsyncConnectionPool, alert: dict[str, Any], grouping_minutes: int) -> bool:
     """Persist one firing alert and attach it to an incident. False on a duplicate.
 
     Shared by the webhook and the anomaly detector (R7), so both feed one pipeline.
-    Raises ValueError when alertname or startsAt is missing.
+    Raises ValueError when alert_problem() finds one.
     """
-    labels = alert.get("labels", {})
-    alert_name = labels.get("alertname")
-    starts_at = _parse_ts(alert.get("startsAt"))
-    if not alert_name or not starts_at:
-        raise ValueError("alert missing alertname or startsAt")
+    problem = alert_problem(alert)
+    if problem:
+        raise ValueError(problem)
+    labels = alert["labels"]
+    alert_name = labels["alertname"]
+    starts_at = _parse_ts(alert["startsAt"])
     fp = alert_fingerprint(alert)
 
     async with pool.connection() as conn:  # one tx: insert + group
@@ -91,32 +110,41 @@ async def alertmanager_webhook(
 ) -> dict[str, Any]:
     settings = get_settings()
     pool = request.app.state.deps.pool
+    alerts = payload.get("alerts", [])
+    if not isinstance(alerts, list):
+        raise HTTPException(status_code=422, detail="alerts must be a list")
+    # Validate the whole batch before any write. Alertmanager does not retry a 4xx, so a
+    # partial write would strand the rest of the batch.
+    problems = {i: p for i, alert in enumerate(alerts) if (p := alert_problem(alert))}
+    if problems:
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "message": "invalid alerts; nothing was written",
+                "invalid": [{"index": i, "error": p} for i, p in problems.items()],
+            },
+        )
+
     queued, resolved, duplicates = 0, 0, 0
-
-    for alert in payload.get("alerts", []):
-        if alert.get("status") == "resolved":
-            labels = alert.get("labels", {})
-            if not labels.get("alertname") or not _parse_ts(alert.get("startsAt")):
-                raise HTTPException(status_code=422, detail="alert missing alertname or startsAt")
-            if await resolve_alert_by_fingerprint(
-                request.app,
-                fingerprint=alert_fingerprint(alert),
-                ends_at=_parse_ts(alert.get("endsAt")),
-            ):
-                resolved += 1
-            continue
-        try:
-            inserted = await ingest_alert(pool, alert, settings.incident_grouping_minutes)
-        except ValueError as exc:
-            raise HTTPException(status_code=422, detail=str(exc)) from exc
-        if inserted:
-            queued += 1
-        else:
-            duplicates += 1
-
-    if queued:
-        # Inline-after-ACK (ADR-006): FastAPI sends the response; the task
-        # claims queued alerts and runs the triage graph in this process.
-        request.app.state.deps.runner.kick()
+    try:
+        for alert in alerts:
+            if alert.get("status") == "resolved":
+                if await resolve_alert_by_fingerprint(
+                    request.app,
+                    fingerprint=alert_fingerprint(alert),
+                    ends_at=_parse_ts(alert.get("endsAt")),
+                ):
+                    resolved += 1
+                continue
+            if await ingest_alert(pool, alert, settings.incident_grouping_minutes):
+                queued += 1
+            else:
+                duplicates += 1
+    finally:
+        if queued:
+            # Inline-after-ACK (ADR-006): FastAPI sends the response; the task
+            # claims queued alerts and runs the triage graph in this process.
+            # In `finally` so alerts committed before a mid-batch error still run.
+            request.app.state.deps.runner.kick()
     log.info("webhook_ingested", queued=queued, resolved=resolved, duplicates=duplicates)
     return {"queued": queued, "resolved": resolved, "duplicates": duplicates}
