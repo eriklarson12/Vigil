@@ -25,11 +25,13 @@ from collections.abc import Coroutine
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+import psycopg
 import structlog
 from psycopg.rows import dict_row
 from psycopg_pool import AsyncConnectionPool
 
 from vigil.commits.rollback import propose_revert
+from vigil.db.ownership import CHECKPOINT_TABLES, thread_ids_sql
 from vigil.graph.action_items import MAX_ATTEMPTS, PENDING_SQL, file_action_items
 from vigil.graph.deps import Deps
 from vigil.graph.nodes_util import NodeFailed
@@ -43,34 +45,12 @@ from vigil.ingest.webhook import ingest_alert
 log = structlog.get_logger()
 
 # Scheduled retention. On-demand deletion of a single incident lives in
-# db/purge.py; the two must change together, because the checkpoint clauses below
-# can only name a thread id by joining back to `incidents`.
+# db/purge.py; both read db/ownership.py for the tables and thread ids.
+_EXPIRED_THREADS = thread_ids_sql("status <> 'open' AND resolved_at < now() - interval '7 days'")
+
 PRUNE_SQL = [
     # 1. Checkpoints are the #1 growth vector: drop them 7 days post-resolution.
-    """
-    DELETE FROM checkpoints WHERE thread_id IN (
-      SELECT 'triage:' || id::text FROM incidents
-      WHERE status <> 'open' AND resolved_at < now() - interval '7 days'
-      UNION
-      SELECT 'pm:' || id::text FROM incidents
-      WHERE status <> 'open' AND resolved_at < now() - interval '7 days')
-    """,
-    """
-    DELETE FROM checkpoint_writes WHERE thread_id IN (
-      SELECT 'triage:' || id::text FROM incidents
-      WHERE status <> 'open' AND resolved_at < now() - interval '7 days'
-      UNION
-      SELECT 'pm:' || id::text FROM incidents
-      WHERE status <> 'open' AND resolved_at < now() - interval '7 days')
-    """,
-    """
-    DELETE FROM checkpoint_blobs WHERE thread_id IN (
-      SELECT 'triage:' || id::text FROM incidents
-      WHERE status <> 'open' AND resolved_at < now() - interval '7 days'
-      UNION
-      SELECT 'pm:' || id::text FROM incidents
-      WHERE status <> 'open' AND resolved_at < now() - interval '7 days')
-    """,
+    *(f"DELETE FROM {table} WHERE thread_id IN ({_EXPIRED_THREADS})" for table in CHECKPOINT_TABLES),
     # 2. Raw webhook payloads: null after 30 days.
     "UPDATE alerts SET raw_payload = NULL WHERE received_at < now() - interval '30 days'"
     " AND raw_payload IS NOT NULL",
@@ -352,7 +332,7 @@ class Runner:
             "postmortems_reposted": reposted,
             "reverts_resumed": reverts,
             "issues_resumed": issues,
-            "rows_pruned": pruned,
+            **pruned,
         }
 
     async def _resume_postmortem_posts(self) -> int:
@@ -453,13 +433,18 @@ class Runner:
             await self._file_issues(incident_id)
         return len(pending)
 
-    async def prune(self) -> int:
-        total = 0
-        for sql in PRUNE_SQL:
+    async def prune(self) -> dict[str, int]:
+        """Run every retention step. A missing table skips its step; any other failure is
+        counted in `prune_errors` and the later steps still run."""
+        total, errors = 0, 0
+        for step, sql in enumerate(PRUNE_SQL):
             try:
                 async with self._deps.pool.connection() as conn:
                     cur = await conn.execute(sql)
                     total += cur.rowcount or 0
-            except Exception as exc:  # noqa: BLE001 - e.g. checkpoint tables not yet created
-                log.warning("prune_step_skipped", error=str(exc))
-        return total
+            except psycopg.errors.UndefinedTable as exc:  # checkpoint tables not yet created
+                log.warning("prune_step_skipped", step=step, error=str(exc))
+            except Exception as exc:  # noqa: BLE001 - one broken step must not stop the rest
+                errors += 1
+                log.error("prune_step_failed", step=step, error=f"{type(exc).__name__}: {exc}")
+        return {"rows_pruned": total, "prune_errors": errors}

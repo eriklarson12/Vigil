@@ -1,9 +1,9 @@
 """Hard-delete one incident and everything hanging off it (operator only).
 
-Counterpart to PRUNE_SQL in graph/runner.py. prune() locates LangGraph
-checkpoints by joining back to `incidents`, so dropping an incident row without
-its checkpoint rows orphans them permanently on a 0.5 GB free tier. The two
-statement sets must be changed together.
+Counterpart to PRUNE_SQL in graph/runner.py; both take their table lists and
+thread ids from db/ownership.py. prune() locates LangGraph checkpoints by joining
+back to `incidents`, so dropping an incident row without its checkpoint rows
+orphans them permanently on a 0.5 GB free tier.
 
 Deletes are written out per table rather than left to ON DELETE CASCADE:
 `alerts.incident_id` and `postmortems.incident_id` have no cascade (001_init.sql),
@@ -14,14 +14,9 @@ are what the CLI reports back.
 import structlog
 from psycopg_pool import AsyncConnectionPool
 
+from vigil.db.ownership import CHECKPOINT_TABLES, CHILD_TABLES, thread_ids
+
 log = structlog.get_logger()
-
-CHECKPOINT_TABLES = ("checkpoints", "checkpoint_writes", "checkpoint_blobs")
-
-# Children first, parent last. commit_candidates and incident_events would
-# cascade on their own; they are listed so this is a complete inventory of what
-# an incident owns, independent of how the FKs happen to be declared.
-CHILD_TABLES = ("postmortems", "commit_candidates", "incident_events", "alerts")
 
 
 class IncidentBusy(Exception):
@@ -35,7 +30,7 @@ async def delete_incident(pool: AsyncConnectionPool, incident_id: str) -> dict[s
     either every row goes or none does.
     """
     counts: dict[str, int] = {}
-    threads = [f"triage:{incident_id}", f"pm:{incident_id}"]
+    threads = thread_ids(incident_id)
 
     async with pool.connection() as conn:
         # FOR UPDATE serializes against resolve_incident's UPDATE and against
