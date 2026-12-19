@@ -8,6 +8,7 @@ checkpoint means the reclaim resumes rather than restarts.
 import json
 from typing import Any
 
+from psycopg import AsyncConnection
 from psycopg.rows import dict_row
 from psycopg_pool import AsyncConnectionPool
 
@@ -68,12 +69,21 @@ def cap_payload(payload: dict[str, Any]) -> str:
 
 
 async def add_event(
-    pool: AsyncConnectionPool, incident_id: str, event_type: str, payload: dict[str, Any] | None = None
+    pool: AsyncConnectionPool,
+    incident_id: str,
+    event_type: str,
+    payload: dict[str, Any] | None = None,
+    *,
+    conn: AsyncConnection | None = None,
 ) -> None:
-    """Append to the incident timeline; payloads capped at 8KB at write time (spec §11)."""
+    """Append to the incident timeline; payloads capped at 8KB at write time (spec §11).
+
+    With `conn`, the insert joins the caller's transaction and commits with it.
+    """
     body = cap_payload(payload or {})
-    async with pool.connection() as conn:
-        await conn.execute(
-            "INSERT INTO incident_events (incident_id, event_type, payload) VALUES (%s, %s, %s)",
-            (incident_id, event_type, body),
-        )
+    sql = "INSERT INTO incident_events (incident_id, event_type, payload) VALUES (%s, %s, %s)"
+    if conn is not None:
+        await conn.execute(sql, (incident_id, event_type, body))
+        return
+    async with pool.connection() as own:
+        await own.execute(sql, (incident_id, event_type, body))
