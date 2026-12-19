@@ -5,10 +5,12 @@ commit-time window could not reach: its culprit was written 96 hours before the 
 outside the 48-hour window, and deployed 12 minutes before it.
 """
 
+import json
 from datetime import timedelta
 
 import httpx
 import pytest
+from pydantic import ValidationError
 
 from tests.conftest import ALERT_TIME, load_commit_fixture, load_scenario, planted_culprit
 from vigil.commits import github
@@ -20,7 +22,7 @@ from vigil.commits.candidates import (
 )
 from vigil.commits.github import fixture_candidates, load_fixture_commits, load_fixture_deployments
 from vigil.commits.scoring import score_commits
-from vigil.config import get_settings
+from vigil.config import Settings, get_settings
 
 LOOKBACK = 48
 
@@ -173,7 +175,7 @@ def _item(sha, hours_before):
                                    "committer": {"date": stamp}}}
 
 
-async def _live(monkeypatch, routes, deployments):
+async def _live(monkeypatch, routes, deployments, repo="github.com/o/r"):
     seen = []
 
     def handler(request):
@@ -186,7 +188,7 @@ async def _live(monkeypatch, routes, deployments):
 
     monkeypatch.setattr(github, "_client", client)
     settings = get_settings().model_copy(update={"github_token": "t"})
-    out = await github._fetch_live("github.com/o/r", settings, ALERT_TIME, deployments)
+    out = await github._fetch_live(repo, settings, ALERT_TIME, deployments)
     return out, seen
 
 
@@ -210,3 +212,34 @@ async def test_a_failed_compare_falls_back_to_the_commit_window(monkeypatch):
     assert [c["sha"] for c in out] == ["w1"]
     assert "deployed_at" not in out[0]
     assert seen[0] == "/repos/o/r/compare/gone...c1"
+
+
+async def test_a_url_shaped_repo_is_normalised_before_the_request(monkeypatch):
+    routes = {"/repos/o/r/commits": (200, [_item("w1", 3)]), **DETAILS}
+    out, seen = await _live(monkeypatch, routes, [], repo="https://GitHub.com/O/R.git")
+    assert seen == ["/repos/o/r/commits", "/repos/o/r/commits/w1"]
+    assert [c["sha"] for c in out] == ["w1"]
+
+
+# --------------------------------------------------------------------------- cap
+
+
+async def test_the_candidate_cap_bounds_fetch_candidates(tmp_path):
+    commits = [{"sha": f"s{i}", "message": "m", "hours_before_alert": i + 1} for i in range(8)]
+    (tmp_path / "wide.json").write_text(json.dumps({"commits": commits}), encoding="utf-8")
+    base = get_settings().model_copy(update={"github_fixtures_dir": str(tmp_path)})
+
+    async def fetch(settings):
+        return await github.fetch_candidates(
+            repo="github.com/o/r", settings=settings, starts_at=ALERT_TIME, scenario_hint="wide"
+        )
+
+    assert len(await fetch(base)) == 8
+    capped = await fetch(base.model_copy(update={"commit_candidate_cap": 5}))
+    assert [c["sha"] for c in capped] == ["s0", "s1", "s2", "s3", "s4"]
+
+
+@pytest.mark.parametrize("cap", [0, 61, 100])
+def test_a_cap_outside_1_to_60_is_rejected(cap):
+    with pytest.raises(ValidationError):
+        Settings(commit_candidate_cap=cap)

@@ -11,7 +11,7 @@ responses, so only a live model ever produced the short form.
 import pytest
 
 from vigil.commits.schemas import CommitAnalysis, CommitVerdict
-from vigil.graph.triage import apply_sha_guards
+from vigil.graph.triage import apply_sha_guards, no_culprit_reason
 from vigil.llm.prompts import SHORT_SHA
 
 CULPRIT = "71cd87314d4ab16755b3b8f721372a5b1e1fdab1"
@@ -87,3 +87,22 @@ def test_null_culprit_passes_through():
     result = apply_sha_guards(analysis, TOP, confidence_floor=0.4)
     assert result.likely_culprit_sha is None
     assert result.no_culprit_reason == "no match"
+
+
+# --------------------------------------------------------------------------- no-culprit reason
+
+
+def _scored(anchor: str) -> list[dict]:
+    return [{"sha": CULPRIT, "score": 0.1, "feature_scores": {"anchor": anchor}}]
+
+
+def test_an_anchored_set_below_the_floor_names_the_deployed_range():
+    reason = no_culprit_reason(_scored("deploy"), lookback_hours=48, floor=0.15)
+    assert reason == "No commit in the deployed range scored above 0.15 for this service"
+    assert "48h" not in reason
+
+
+@pytest.mark.parametrize("scores", [_scored("commit"), []])
+def test_a_window_set_names_the_lookback_hours(scores):
+    reason = no_culprit_reason(scores, lookback_hours=48, floor=0.15)
+    assert reason == "No commit in the last 48h scored above 0.15 for this service"

@@ -21,7 +21,7 @@ export function CommitCandidates({ candidates, culpritSha, triageFinalized }: Pr
     return (
       <Empty>
         {triageFinalized
-          ? 'No commits in the lookback window scored above the floor.'
+          ? 'No commits in the deployed range or the lookback window.'
           : 'Scoring in progress…'}
       </Empty>
     )

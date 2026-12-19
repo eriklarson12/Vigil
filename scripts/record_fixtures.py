@@ -160,7 +160,6 @@ def _substitute(value: Any, full: dict[str, str], key: str | None = None) -> Any
 def _round_trip(fixtures: dict[str, dict], scenarios: dict[str, dict]) -> list[str]:
     """Re-score the rewritten fixtures. Returns a list of failures, empty when clean."""
     from vigil.commits.candidates import select_candidates
-    from vigil.commits.github import MAX_COMMITS
     from vigil.commits.scoring import score_commits
     from vigil.config import get_settings
     from vigil.impact.catalog import ServiceCatalog
@@ -185,7 +184,7 @@ def _round_trip(fixtures: dict[str, dict], scenarios: dict[str, dict]) -> list[s
             ],
             alert_time,
             get_settings().commit_lookback_hours,
-            MAX_COMMITS,
+            get_settings().commit_candidate_cap,
         )
         deploys = [
             {
