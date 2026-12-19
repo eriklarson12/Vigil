@@ -8,6 +8,8 @@ brief-composition LLM call (brief_text=None -> deterministic wording).
 from datetime import datetime
 from typing import Any
 
+from vigil.impact.catalog import ServiceCatalog
+
 SEV_STYLE = {
     "SEV1": ("\U0001f534", "#E01E5A"),  # red circle
     "SEV2": ("\U0001f7e0", "#F2A33C"),  # orange circle
@@ -75,12 +77,13 @@ def _cause_text(
         return "*Likely cause:* commit analysis unavailable"
     sha = commit_analysis.get("likely_culprit_sha")
     if not sha:
-        reason = commit_analysis.get("no_culprit_reason") or "no commit in the lookback window matches"
+        reason = commit_analysis.get("no_culprit_reason") or "no candidate commit matches"
         return f"*Likely cause:* no likely commit identified — {reason}"
     verdict = next((v for v in commit_analysis["verdicts"] if v["sha"] == sha), None)
     conf = verdict["confidence"] if verdict else 0.0
     qualifier = "Likely culprit" if conf >= 0.65 else "Possible culprit"
-    link = f"<https://{repo}/commit/{sha}|`{sha[:10]}`>" if repo else f"`{sha[:10]}`"
+    owner_repo = ServiceCatalog.normalize_repo(repo or "")
+    link = f"<https://github.com/{owner_repo}/commit/{sha}|`{sha[:10]}`>" if owner_repo else f"`{sha[:10]}`"
     lines = [f"*{qualifier}:* {link}  {confidence_bar(conf)}"]
     if verdict:
         lines.append(f"_{verdict['rationale']}_")

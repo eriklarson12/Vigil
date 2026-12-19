@@ -1,6 +1,6 @@
 """Build the public `vigil-demo-shop` repo from the commit fixtures (roadmap R2).
 
-Vigil's Slack brief links every culprit as `https://{repo}/commit/{sha}`, but the shas in
+Vigil's Slack brief links every culprit as `https://github.com/{owner}/{repo}/commit/{sha}`, but the shas in
 `tests/fixtures/github/*.json` are invented, so the link 404s. This replays those fixtures
 into a real git history: same paths, same messages, same add/delete counts, same relative
 ages. `record_fixtures.py` then reads the pushed repo back through the live GitHub client and

@@ -27,10 +27,10 @@ import structlog
 from vigil.commits.candidates import anchor_on_deploys, select_candidates
 from vigil.commits.scoring import f_msg_base, f_time
 from vigil.config import Settings
+from vigil.impact.catalog import ServiceCatalog
 
 log = structlog.get_logger()
 
-MAX_COMMITS = 50
 MAX_DEPLOYMENTS = 100
 DETAIL_CAP_UNAUTHENTICATED = 15
 # Compare calls per incident, newest deployments first. Each costs one request of the
@@ -94,13 +94,13 @@ def _skeleton(item: dict[str, Any]) -> dict[str, Any]:
 
 
 async def _deployed_skeletons(
-    gh: httpx.AsyncClient, owner_repo: str, deployments: list[dict[str, Any]]
+    gh: httpx.AsyncClient, owner_repo: str, deployments: list[dict[str, Any]], cap: int
 ) -> list[dict[str, Any]]:
     """Commits shipped by the ranged deployments, stamped with deploy time; [] if none.
 
     Compare returns at most 250 commits without paging, oldest first, and the last one
     is the newest of the whole range (GitHub REST docs, "Compare two commits"), so one
-    page always holds the newest MAX_COMMITS. A range that fails to compare, such as a
+    page always holds the newest `cap`. A range that fails to compare, such as a
     base lost to a force-push, is skipped rather than failing the whole fetch.
     """
     ranges = []
@@ -112,23 +112,24 @@ async def _deployed_skeletons(
         shipped = [_skeleton(item) for item in reversed(resp.json().get("commits", []))]
         if shipped:
             ranges.append((d, shipped))
-    return anchor_on_deploys(ranges, MAX_COMMITS)
+    return anchor_on_deploys(ranges, cap)
 
 
 async def _fetch_live(
     repo: str, settings: Settings, starts_at: datetime, deployments: list[dict[str, Any]] = ()
 ) -> list[dict[str, Any]]:
-    owner_repo = repo.removeprefix("github.com/")
+    owner_repo = ServiceCatalog.normalize_repo(repo)
+    cap = settings.commit_candidate_cap
     async with _client(settings) as gh:
-        skeletons = await _deployed_skeletons(gh, owner_repo, list(deployments))
+        skeletons = await _deployed_skeletons(gh, owner_repo, list(deployments), cap)
         if not skeletons:
             since = (starts_at - timedelta(hours=settings.commit_lookback_hours)).isoformat()
             resp = await gh.get(
                 f"/repos/{owner_repo}/commits",
-                params={"since": since, "until": starts_at.isoformat(), "per_page": MAX_COMMITS},
+                params={"since": since, "until": starts_at.isoformat(), "per_page": cap},
             )
             resp.raise_for_status()
-            skeletons = [_skeleton(item) for item in resp.json()[:MAX_COMMITS]]
+            skeletons = [_skeleton(item) for item in resp.json()[:cap]]
 
         # Unauthenticated rate limit is 60/h: only detail-fetch the most promising
         # by the features we can compute without details (time + message).
@@ -166,7 +167,7 @@ def fixture_candidates(
         deployments,
         starts_at,
         settings.commit_lookback_hours,
-        MAX_COMMITS,
+        settings.commit_candidate_cap,
     )
 
 
@@ -250,7 +251,7 @@ def load_fixture_deployments(
 async def _fetch_live_deployments(
     repo: str, settings: Settings, starts_at: datetime
 ) -> list[dict[str, Any]]:
-    owner_repo = repo.removeprefix("github.com/")
+    owner_repo = ServiceCatalog.normalize_repo(repo)
     # Unlike /commits, this endpoint takes no since/until — results come back newest
     # first, so one page of 100 covers any realistic lookback and parse_deployments
     # applies the window client-side. No pagination loop, deliberately.

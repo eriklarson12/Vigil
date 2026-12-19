@@ -6,7 +6,7 @@
 
 [![CI](https://github.com/eriklarson12/Vigil/actions/workflows/ci.yml/badge.svg)](https://github.com/eriklarson12/Vigil/actions/workflows/ci.yml)
 [![Live dashboard](https://img.shields.io/badge/demo-live%20dashboard-4D8DFF)](https://tryvigil.vercel.app)
-[![Tests](https://img.shields.io/badge/tests-581%20passing-34D399)](#development--testing)
+[![Tests](https://img.shields.io/badge/tests-591%20passing-34D399)](#development--testing)
 [![Python](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white)](https://www.python.org/)
 [![React](https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=black)](https://react.dev/)
 
@@ -222,6 +222,7 @@ Every value is an environment variable; nothing is hardcoded. Defaults run the f
 | `DASHBOARD_URL` | | CORS allowlist entry and the target of the brief's Dashboard button |
 | `SERVICES_FILE` | | Service catalog path (default `services.yaml`) |
 | `COMMIT_LOOKBACK_HOURS` | | Window for deployments, and for commits when no deploy range resolves (default `48`) |
+| `COMMIT_CANDIDATE_CAP` | | Most commits scored per incident, `1` to `60` (default `50`) |
 | `RATE_LIMIT_PER_MIN` | | Requests per minute per sender on the webhook and Slack routes before a `429` (default `60`) |
 | `ANOMALY_DETECTION` | | `on` runs the z-score detector over `metric_points` on each resume tick (default `off`) |
 | `TRIAGE_TIMEOUT_SECONDS` | | One triage run's budget; a run past it keeps its claim and resumes from its checkpoint (default `240`) |
@@ -241,7 +242,7 @@ Every value is an environment variable; nothing is hardcoded. Defaults run the f
 ## Development & Testing
 
 ```bash
-# Backend: 414 unit tests, plus suites that need the database container
+# Backend: 424 unit tests, plus suites that need the database container
 uv run pytest                     # unit only, no services
 uv run pytest -m integration      # 89 tests against real Postgres, incl. the full pipeline
 uv run pytest -m retrieval_live   # 6 retrieval-quality tests against recorded embeddings

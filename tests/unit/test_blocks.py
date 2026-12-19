@@ -157,3 +157,19 @@ def test_a_long_alertname_cannot_break_the_brief_header():
         repo=None, dashboard_url="http://d",
     )
     _blocks_within_slack_limits(payload)
+
+
+@pytest.mark.parametrize("repo", ["github.com/o/r", "https://GitHub.com/O/R.git"])
+def test_commit_link_is_built_from_the_normalised_repo(repo):
+    sha = "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"
+    payload = build_brief(
+        incident={"id": "i-1"}, alert=ALERT, impact=IMPACT,
+        commit_analysis={
+            "verdicts": [{"sha": sha, "rank": 1, "confidence": 0.86,
+                          "rationale": "r", "suggested_action": "revert"}],
+            "likely_culprit_sha": sha, "no_culprit_reason": None,
+        },
+        commit_scores=[], runbook_chunks=[], brief_text=None, errors={},
+        repo=repo, dashboard_url="http://d",
+    )
+    assert f"<https://github.com/o/r/commit/{sha}|" in _texts(payload)
