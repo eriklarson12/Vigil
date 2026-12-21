@@ -77,6 +77,16 @@ def apply_sha_guards(
     )
 
 
+def no_culprit_reason(scores: list[dict[str, Any]], lookback_hours: int, floor: float) -> str:
+    """Why no candidate reached the ranker, naming the set the candidates came from.
+
+    A deployed range has no hour window (R19), so `feature_scores.anchor` picks the wording.
+    """
+    anchored = any((s.get("feature_scores") or {}).get("anchor") == "deploy" for s in scores)
+    where = "in the deployed range" if anchored else f"in the last {lookback_hours}h"
+    return f"No commit {where} scored above {floor} for this service"
+
+
 def build_triage_graph(deps: Deps, checkpointer: Any = None):
     settings = deps.settings
 
@@ -213,9 +223,8 @@ def build_triage_graph(deps: Deps, checkpointer: Any = None):
                 "commit_analysis": CommitAnalysis(
                     verdicts=[],
                     likely_culprit_sha=None,
-                    no_culprit_reason=(
-                        f"No commit in the last {settings.commit_lookback_hours}h scored above "
-                        f"{settings.commit_score_floor} for this service"
+                    no_culprit_reason=no_culprit_reason(
+                        scores, settings.commit_lookback_hours, settings.commit_score_floor
                     ),
                 ).model_dump()
             }

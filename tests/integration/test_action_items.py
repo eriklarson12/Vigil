@@ -3,6 +3,7 @@
     uv run pytest -m integration
 """
 
+import asyncio
 import json
 
 import pytest
@@ -119,3 +120,77 @@ async def test_live_mode_without_write_token_counts_attempts_then_stops(client):
     finally:
         deps.settings.issues_mode = "mock"
     assert await _filed(deps, incident_id) == []
+
+
+async def _unfiled(c, deps) -> tuple[str, list]:
+    """A settled bad_deploy postmortem with its URLs and issue_filed events wiped."""
+    incident_id = await _fire(c, deps, "bad_deploy")
+    await _resolve(c, deps, incident_id)
+    items, _, _ = await _settled(deps, incident_id)
+    async with deps.pool.connection() as conn:
+        await conn.execute("UPDATE postmortems SET issue_urls = '{}' WHERE incident_id = %s", (incident_id,))
+        await conn.execute(
+            "DELETE FROM incident_events WHERE incident_id = %s AND event_type = 'issue_filed'",
+            (incident_id,),
+        )
+    return incident_id, items
+
+
+async def test_a_kill_mid_filing_keeps_each_url_with_its_event(client, monkeypatch):
+    from vigil.graph import action_items
+
+    c, deps = client
+    incident_id, items = await _unfiled(c, deps)
+    real_add_event = action_items.add_event
+
+    async def killed_at_index_1(*args, **kwargs):
+        if args[2] == "issue_filed" and args[3]["index"] == 1:
+            raise asyncio.CancelledError
+        await real_add_event(*args, **kwargs)
+
+    monkeypatch.setattr(action_items, "add_event", killed_at_index_1)
+    with pytest.raises(asyncio.CancelledError):
+        await action_items.file_action_items(deps, incident_id)
+
+    _, urls, _ = await _postmortem(deps, incident_id)
+    assert sorted(urls) == ["0"]
+    filed = await _filed(deps, incident_id)
+    assert [(p["index"], p["url"]) for p in filed] == [(0, urls["0"])]
+
+    # The lock went with the killed run: a retry files the rest, and index 0 once.
+    monkeypatch.setattr(action_items, "add_event", real_add_event)
+    await action_items.file_action_items(deps, incident_id)
+    _, urls, _ = await _postmortem(deps, incident_id)
+    assert sorted(urls) == [str(i) for i in range(len(items))]
+    assert sorted(p["index"] for p in await _filed(deps, incident_id)) == list(range(len(items)))
+
+
+async def test_concurrent_runs_file_each_item_once(client, monkeypatch):
+    from vigil.graph import action_items
+
+    c, deps = client
+    incident_id, items = await _unfiled(c, deps)
+    real_add_event = action_items.add_event
+
+    async def slow(*args, **kwargs):
+        await asyncio.sleep(0.05)  # holds the first run open while the second starts
+        await real_add_event(*args, **kwargs)
+
+    entered = []
+    real_file_locked = action_items._file_locked
+
+    async def counted(*args):
+        entered.append(1)
+        await real_file_locked(*args)
+
+    monkeypatch.setattr(action_items, "add_event", slow)
+    monkeypatch.setattr(action_items, "_file_locked", counted)
+    await asyncio.gather(
+        action_items.file_action_items(deps, incident_id),
+        action_items.file_action_items(deps, incident_id),
+    )
+
+    assert len(entered) == 1, "the second run must find the lock held and do nothing"
+    _, urls, attempts = await _postmortem(deps, incident_id)
+    assert sorted(urls) == [str(i) for i in range(len(items))] and attempts == 0
+    assert sorted(p["index"] for p in await _filed(deps, incident_id)) == list(range(len(items)))

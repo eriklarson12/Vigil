@@ -29,11 +29,11 @@ from typing import Any
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "src"))
 
-from vigil.commits.github import MAX_COMMITS  # noqa: E402
 from vigil.commits.scoring import REVERT_RE, REVERTED_SHA_RE, score_commits  # noqa: E402
 from vigil.config import Settings  # noqa: E402
 
 LOOKBACK_HOURS: int = Settings.model_fields["commit_lookback_hours"].default
+MAX_COMMITS: int = Settings.model_fields["commit_candidate_cap"].default
 METHODS = ("scorer", "most_recent", "largest_diff")
 RECORD_SEP = "\x1e"
 

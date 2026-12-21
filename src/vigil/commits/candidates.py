@@ -54,7 +54,12 @@ def anchor_on_deploys(
 
 
 def deployed_shas(commits: list[dict[str, Any]], deployment: dict[str, Any]) -> list[str]:
-    """What `deployment` shipped among the anchored candidates; just its head without a range."""
+    """What `deployment` shipped among the anchored candidates; just its head without a range.
+
+    The result is one `deploy_events.commit_shas` value: the whole deployed range in one row,
+    not one row per sha as migration 002's comment says. It stays inside 002's btree key,
+    about 66 shas, because `commits` holds at most `commit_candidate_cap` (at most 60).
+    """
     return [c["sha"] for c in commits if c.get("deploy_sha") == deployment["sha"]] or [
         deployment["sha"]
     ]
@@ -69,6 +74,8 @@ def select_candidates(
 ) -> list[dict[str, Any]]:
     """Deployed ranges resolved over `commits` if any resolve, else the lookback window.
 
+    Either set holds at most `cap` commits, the newest.
+
     The fixture path, and every script and test that scores a scenario, goes through
     this one function so none can pick a different candidate set than triage does.
     """
@@ -81,4 +88,7 @@ def select_candidates(
     if anchored:
         return anchored
     window_start = starts_at - timedelta(hours=lookback_hours)
-    return [c for c in commits if window_start <= c["committed_at"] <= starts_at]
+    window = [c for c in commits if window_start <= c["committed_at"] <= starts_at]
+    # The newest `cap`, as live mode's one /commits page holds; listing order is kept.
+    newest = {c["sha"] for c in sorted(window, key=lambda c: c["committed_at"], reverse=True)[:cap]}
+    return [c for c in window if c["sha"] in newest]

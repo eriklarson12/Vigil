@@ -2,6 +2,7 @@
 
 from functools import lru_cache
 
+from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -44,7 +45,8 @@ class Settings(BaseSettings):
     dashboard_url: str = "http://localhost:5173"
     services_file: str = "services.yaml"
     commit_lookback_hours: int = 48
-    commit_candidate_cap: int = 50
+    # Bounds deploy_events.commit_shas, whose 002 btree key holds about 66 shas.
+    commit_candidate_cap: int = Field(default=50, ge=1, le=60)
     commit_top_k: int = 3
     commit_score_floor: float = 0.15
     confidence_floor: float = 0.4
